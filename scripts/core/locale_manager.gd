@@ -51,6 +51,7 @@ const STRINGS = {
 		"leaderboard_google_login_btn": "Google orqali kirish",
 		"leaderboard_google_connecting": "Google hisobiga ulanmoqda...",
 		"leaderboard_friends_empty": "Hozircha do'stlar yo'q. Do'stlaringiz reytingini ko'rish uchun ular bilan o'ynang yoki qo'shing.",
+		"leaderboard_stats_fmt": "%d yulduz   •   %ds   •   %d o'lim",
 		
 		# Settings Modal
 		"settings_title": "SOZLAMALAR",
@@ -165,6 +166,11 @@ const STRINGS = {
 		# Level & Trap Editor
 		"btn_editor": "ZONA YARATISH",
 		"editor_title": "ZONA VA TUZOQ MUHARRIRI",
+		"editor_biome_1": "1-bob",
+		"editor_biome_2": "2-bob",
+		"editor_biome_3": "3-bob",
+		"editor_grid_on": "To'r: ON",
+		"editor_grid_off": "To'r: OFF",
 		"btn_test": "SINOV",
 		"btn_stop_test": "TAHRIRGA QAYTISH",
 		"btn_save": "SAQLASH",
@@ -232,6 +238,7 @@ const STRINGS = {
 		"leaderboard_google_login_btn": "Войти через Google",
 		"leaderboard_google_connecting": "Подключение к Google...",
 		"leaderboard_friends_empty": "Пока нет друзей в рейтинге. Сыграйте с друзьями, чтобы увидеть их здесь.",
+		"leaderboard_stats_fmt": "%d звёзд   •   %ds   •   %d смертей",
 		
 		# Settings Modal
 		"settings_title": "НАСТРОЙКИ",
@@ -346,6 +353,11 @@ const STRINGS = {
 		# Level & Trap Editor
 		"btn_editor": "РЕДАКТОР ЗОНЫ",
 		"editor_title": "РЕДАКТОР ЗОН И ЛОВУШЕК",
+		"editor_biome_1": "Глава 1",
+		"editor_biome_2": "Глава 2",
+		"editor_biome_3": "Глава 3",
+		"editor_grid_on": "Сетка: ВКЛ",
+		"editor_grid_off": "Сетка: ВЫКЛ",
 		"btn_test": "ТЕСТ",
 		"btn_stop_test": "В РЕДАКТОР",
 		"btn_save": "СОХРАНИТЬ",
@@ -413,6 +425,7 @@ const STRINGS = {
 		"leaderboard_google_login_btn": "Sign in with Google",
 		"leaderboard_google_connecting": "Connecting to Google...",
 		"leaderboard_friends_empty": "No friends in the rankings yet. Play with friends to see them here.",
+		"leaderboard_stats_fmt": "%d stars   •   %ds   •   %d deaths",
 		
 		# Settings Modal
 		"settings_title": "SETTINGS",
@@ -527,6 +540,11 @@ const STRINGS = {
 		# Level & Trap Editor
 		"btn_editor": "ZONE CREATOR",
 		"editor_title": "ZONE & TRAP CREATOR",
+		"editor_biome_1": "Ch. 1",
+		"editor_biome_2": "Ch. 2",
+		"editor_biome_3": "Ch. 3",
+		"editor_grid_on": "Grid: ON",
+		"editor_grid_off": "Grid: OFF",
 		"btn_test": "PLAYTEST",
 		"btn_stop_test": "RETURN TO EDIT",
 		"btn_save": "SAVE",
@@ -594,6 +612,7 @@ const STRINGS = {
 		"leaderboard_google_login_btn": "Google ile giriş yap",
 		"leaderboard_google_connecting": "Google'a bağlanılıyor...",
 		"leaderboard_friends_empty": "Henüz sıralamada arkadaşınız yok. Arkadaşlarınızla oynayarak onları burada görün.",
+		"leaderboard_stats_fmt": "%d yıldız   •   %ds   •   %d ölüm",
 		
 		# Settings Modal
 		"settings_title": "AYARLAR",
@@ -708,6 +727,11 @@ const STRINGS = {
 		# Level & Trap Editor
 		"btn_editor": "BÖLGE OLUŞTUR",
 		"editor_title": "BÖLGE VE TUZAK DÜZENLEYİCİ",
+		"editor_biome_1": "Bölüm 1",
+		"editor_biome_2": "Bölüm 2",
+		"editor_biome_3": "Bölüm 3",
+		"editor_grid_on": "Izgara: AÇIK",
+		"editor_grid_off": "Izgara: KAPALI",
 		"btn_test": "TEST ET",
 		"btn_stop_test": "DÜZENLEMEYE DÖN",
 		"btn_save": "KAYDET",

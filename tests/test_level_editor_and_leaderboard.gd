@@ -53,6 +53,7 @@ func _run_all() -> void:
 	await _test_platform_merge_and_wall_flags()
 	await _test_trap_spawning_and_spring_physics()
 	await _test_playtest_lifecycle_ad_guard_and_touch_controls()
+	await _test_v130_wysiwyg_biomes_and_dynamic_viewport()
 
 	_restore_custom_slots(slot_backup)
 
@@ -78,9 +79,9 @@ func _test_editor_layout_and_palette() -> void:
 	await process_frame
 	await process_frame
 
-	# Background stretch_mode = 6 (STRETCH_KEEP_ASPECT_COVERED) for 20:9 phones
-	var bg := ed.get_node_or_null("Background") as TextureRect
-	_expect(bg != null and bg.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_COVERED, "Background uses stretch_mode=6 (KEEP_ASPECT_COVERED)")
+	# AtmosphericBackdrop/BgTexture uses stretch_mode = 6 (STRETCH_KEEP_ASPECT_COVERED) for 20:9 phones
+	var bg := ed.get_node_or_null("AtmosphericBackdrop/BgTexture") as TextureRect
+	_expect(bg != null and bg.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_COVERED, "AtmosphericBackdrop/BgTexture uses stretch_mode=6 (KEEP_ASPECT_COVERED)")
 
 	# Initial hover_cell must not highlight (0,0) under TopBar
 	_expect(ed.hover_cell == Vector2i(-1, -1), "Initial hover_cell is Vector2i(-1, -1)")
@@ -474,3 +475,202 @@ func _test_playtest_lifecycle_ad_guard_and_touch_controls() -> void:
 	gm.level_deaths = 10
 	gm.go_to_main_menu()
 	_expect(gm.level_deaths == 0, "GameManager.go_to_main_menu resets level_deaths to 0")
+
+func _test_v130_wysiwyg_biomes_and_dynamic_viewport() -> void:
+	var clm := root.get_node_or_null("/root/CustomLevelManager")
+	var gm := root.get_node_or_null("/root/GameManager")
+	# Ensure slot 5 is empty so we test default level generation cleanly
+	var p5: String = clm.get_slot_path(5)
+	if FileAccess.file_exists(p5):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(p5))
+
+	var ed := _instantiate_editor()
+	await process_frame
+	await process_frame
+
+	# 1. Default empty level has ZERO pre-placed traps (only solid floor platforms)
+	ed.current_slot = 5
+	ed._load_slot(5)
+	await process_frame
+	var trap_count := 0
+	var floor_count := 0
+	for k in ed.cell_map:
+		var t: String = str(ed.cell_map[k].get("type", ""))
+		if t == "platform":
+			floor_count += 1
+		else:
+			trap_count += 1
+	_expect(trap_count == 0 and floor_count == ed._get_cols() - 2, "Default empty Zone Creator level has ZERO traps and full solid floor (floor=%d, traps=%d)" % [floor_count, trap_count])
+
+	# 2. PreviewWorld uses PROCESS_MODE_DISABLED and renders real prefabs (SolidPlatform, Ceiling, LeftWall, RightWall, ExitDoor, PreviewPlayer)
+	var pw: Node2D = ed.preview_world
+	_expect(pw != null and pw.process_mode == Node.PROCESS_MODE_DISABLED, "PreviewWorld exists with PROCESS_MODE_DISABLED")
+	var has_left := pw.get_node_or_null("LeftWall") != null
+	var has_right := pw.get_node_or_null("RightWall") != null
+	var ceil_prev := pw.get_node_or_null("Ceiling") as SolidPlatform
+	var has_ceil := ceil_prev != null
+	var has_door := pw.get_node_or_null("ExitDoor") != null
+	var has_player := pw.get_node_or_null("PreviewPlayer") != null
+	_expect(has_left and has_right and has_ceil and has_door and has_player, "PreviewWorld renders real LeftWall, RightWall, Ceiling, ExitDoor, and PreviewPlayer prefabs")
+	_expect(
+		ed.canvas.z_index > ceil_prev.z_index
+		and ed.top_bar.z_index > ed.canvas.z_index
+		and ed.bottom_palette.z_index > ed.canvas.z_index
+		and ed.playtest_ui.z_index > ceil_prev.z_index
+		and ed.toast_lbl.z_index >= ed.top_bar.z_index,
+		"Editor HUD/Canvas/PlaytestUI z_index sits cleanly above Ceiling (ceil=%d canvas=%d top=%d playtest=%d toast=%d)" % [ceil_prev.z_index, ed.canvas.z_index, ed.top_bar.z_index, ed.playtest_ui.z_index, ed.toast_lbl.z_index]
+	)
+
+	# 3. Direct mobile touch painting places a real Spikes prefab into PreviewWorld
+	ed.current_tool = "spikes"
+	var st_down := InputEventScreenTouch.new()
+	st_down.index = 0
+	st_down.pressed = true
+	st_down.position = Vector2(10 * 32 + 12, 11 * 32 + 12)
+	ed._on_canvas_gui_input(st_down)
+	var st_up := InputEventScreenTouch.new()
+	st_up.index = 0
+	st_up.pressed = false
+	st_up.position = Vector2(10 * 32 + 12, 11 * 32 + 12)
+	ed._on_canvas_gui_input(st_up)
+	_expect(ed.cell_map.has("10_11") and str(ed.cell_map["10_11"].get("type", "")) == "spikes", "Direct InputEventScreenTouch places spikes on Canvas")
+	var has_spike_prefab := false
+	for c in pw.get_children():
+		if c is SpikesTrap:
+			has_spike_prefab = true
+			break
+	_expect(has_spike_prefab, "PreviewWorld immediately instantiates real SpikesTrap prefab")
+
+	# 4. Indestructible room frame: Eraser at col 0 or col cols-1 cannot remove structural walls
+	ed.current_tool = "erase"
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(4.0, 10 * 32 + 8))
+	_expect(pw.get_node_or_null("LeftWall") != null and pw.get_node_or_null("RightWall") != null and pw.get_node_or_null("Ceiling") != null, "Eraser cannot delete indestructible LeftWall, RightWall, or Ceiling")
+
+	# 5. Clear button restores clean trap-free solid floor with ZERO traps
+	ed._on_clear_pressed()
+	var after_clear_traps := 0
+	for k in ed.cell_map:
+		if str(ed.cell_map[k].get("type", "")) != "platform":
+			after_clear_traps += 1
+	_expect(after_clear_traps == 0 and ed.cell_map.size() == ed._get_cols() - 2, "Clear restores clean trap-free floor across interior width")
+
+	# 6. Biome switcher cycles 1 -> 2 -> 3 -> 1, updates AtmosphericBackdrop & GameManager chapter, saves & loads per slot
+	_expect(ed.current_chapter == 1 and gm.get_current_chapter() == 1, "Initial biome is Chapter 1")
+	ed._on_biome_pressed()
+	_expect(ed.current_chapter == 2 and gm.get_current_chapter() == 2 and ed.backdrop._current_theme == "frost_peak", "Biome switcher advances to Chapter 2 (frost_peak)")
+	ed._on_save_pressed()
+	ed._on_biome_pressed()
+	_expect(ed.current_chapter == 3 and gm.get_current_chapter() == 3 and ed.backdrop._current_theme == "emerald_woods", "Biome switcher advances to Chapter 3 (emerald_woods)")
+	ed._on_biome_pressed()
+	_expect(ed.current_chapter == 1 and gm.get_current_chapter() == 1 and ed.backdrop._current_theme == "twilight_mist", "Biome switcher wraps back to Chapter 1 (twilight_mist)")
+	# Reload slot 5 -> must restore saved Chapter 2
+	ed._load_slot(5)
+	_expect(ed.current_chapter == 2 and gm.get_current_chapter() == 2, "Slot save/load persists per-slot biome chapter (Chapter 2)")
+
+	# 7. Grid toggle switches show_grid cleanly
+	_expect(ed.show_grid == true, "Grid starts enabled by default")
+	ed._on_grid_pressed()
+	_expect(ed.show_grid == false, "GridBtn toggles show_grid OFF")
+	ed._on_grid_pressed()
+	_expect(ed.show_grid == true, "GridBtn toggles show_grid back ON")
+
+	# 8. Dynamic viewport expansion: ultrawide (1200x540) and tall (960x640)
+	root.size = Vector2i(1200, 540)
+	ed._on_viewport_size_changed()
+	await process_frame
+	_expect(ed._get_cols() == 37, "Ultrawide 1200x540 expands grid columns dynamically (cols=%d)" % ed._get_cols())
+	ed._on_test_pressed()
+	await process_frame
+	var ceil_ultra := ed.playtest_world.get_node_or_null("Ceiling") as SolidPlatform
+	_expect(ceil_ultra != null and is_equal_approx(ceil_ultra.platform_size.x, 1200.0), "Ultrawide playtest Ceiling spans full 1200px width")
+	var rw_ultra := ed.playtest_world.get_node_or_null("RightWall") as SolidPlatform
+	var expected_rw_x := float((ed._get_cols() - 1) * ed.GRID_SIZE)
+	_expect(
+		rw_ultra != null
+		and is_equal_approx(rw_ultra.position.x, expected_rw_x)
+		and is_equal_approx(rw_ultra.position.x + rw_ultra.platform_size.x, 1200.0),
+		"Ultrawide 1200x540 RightWall sits flush with rightmost floor tile with 0px gap (x=%.1f, end=%.1f)" % [rw_ultra.position.x if rw_ultra else -1.0, (rw_ultra.position.x + rw_ultra.platform_size.x) if rw_ultra else -1.0]
+	)
+	_expect(ed.preview_world.get_child_count() == 0 and not ed.preview_world.visible, "Entering TEST clears & hides PreviewWorld cleanly")
+	ed._on_stop_test_pressed()
+	_expect(ed.preview_world.visible and ed.preview_world.get_child_count() > 0, "Stopping TEST restores PreviewWorld cleanly")
+
+	# 9. TopBar 4-language (uz/ru/en/tr) zero-overlap audit at 960x540 across Grid ON/OFF
+	root.size = Vector2i(960, 540)
+	ed._on_viewport_size_changed()
+	await process_frame
+	var loc := root.get_node_or_null("/root/LocaleManager")
+	var left_grp := ed.top_bar.get_node_or_null("LeftGroup") as Control
+	var right_grp := ed.top_bar.get_node_or_null("RightGroup") as Control
+	var topbar_no_overlap := true
+	for lang in ["uz", "ru", "en", "tr"]:
+		loc.set_language(lang)
+		for grid_state in [true, false]:
+			ed.show_grid = grid_state
+			ed._update_grid_button()
+			ed._apply_top_bar_layout()
+			await process_frame
+			var l_end: float = left_grp.get_rect().end.x
+			var r_start: float = right_grp.get_rect().position.x
+			if l_end >= r_start:
+				topbar_no_overlap = false
+				print("  [DEBUG] TopBar overlap in lang=%s grid=%s: left_end=%.1f >= right_start=%.1f" % [lang, str(grid_state), l_end, r_start])
+	loc.set_language("uz")
+	ed.show_grid = true
+	ed._update_grid_button()
+	_expect(topbar_no_overlap, "TopBar LeftGroup & RightGroup have ZERO overlap across all 4 languages (uz/ru/en/tr) & Grid ON/OFF at 960x540")
+
+	# 10. Legacy v1.2.0 slot migration (no chapter key + legacy gx=0/gx=29 wall tiles)
+	clm.save_custom_level(5, {
+		"name": "Legacy v1.2.0",
+		"player_spawn": [144, 384],
+		"exit_door": [848, 384],
+		"elements": [
+			{"type": "platform", "gx": 0, "gy": 12, "x": 0, "y": 384},
+			{"type": "platform", "gx": 29, "gy": 12, "x": 928, "y": 384},
+			{"type": "platform", "gx": 10, "gy": 12, "x": 320, "y": 384},
+			{"type": "spikes", "gx": 10, "gy": 11, "x": 320, "y": 352}
+		]
+	})
+	ed._load_slot(5)
+	await process_frame
+	_expect(
+		ed.current_chapter == 1
+		and not ed.cell_map.has("0_12")
+		and not ed.cell_map.has("29_12")
+		and ed.cell_map.has("10_12")
+		and ed.cell_map.has("10_11"),
+		"Legacy v1.2.0 slot migrates cleanly (default Chapter 1, wall cols stripped, interior tiles preserved)"
+	)
+
+	# 11. Stacked floor FloorExtensions skips skirt when a cell exists directly below (gy + 1)
+	var fr: int = ed._get_default_floor_row()
+	ed.cell_map.clear()
+	ed.cell_map["10_%d" % fr] = {"type": "platform", "gx": 10, "gy": fr, "x": 320, "y": fr * 32}
+	ed.cell_map["10_%d" % (fr + 1)] = {"type": "platform", "gx": 10, "gy": fr + 1, "x": 320, "y": (fr + 1) * 32}
+	ed._rebuild_preview_world()
+	var ext_box: Node = ed.preview_world.get_node_or_null("FloorExtensions")
+	_expect(
+		ext_box != null
+		and ext_box.get_node_or_null("FloorExtension_10_%d" % fr) == null
+		and ext_box.get_node_or_null("FloorExtension_10_%d" % (fr + 1)) != null,
+		"FloorExtensions avoids overlapping skirt when platform is stacked below at gy+1"
+	)
+
+	root.size = Vector2i(960, 640)
+	ed._on_viewport_size_changed()
+	await process_frame
+	_expect(ed._get_max_row() > ed.MAX_ROW, "Tall 960x640 expands _get_max_row() dynamically (max_row=%d)" % ed._get_max_row())
+	ed._on_test_pressed()
+	await process_frame
+	var lw_tall := ed.playtest_world.get_node_or_null("LeftWall") as SolidPlatform
+	_expect(lw_tall != null and is_equal_approx(lw_tall.platform_size.y, 640.0), "Tall 960x640 playtest LeftWall spans full 640px height")
+	ed._on_stop_test_pressed()
+
+	# Restore default viewport & verify exit resets custom_editor_chapter_override
+	root.size = Vector2i(960, 540)
+	root.remove_child(ed)
+	_expect(gm.custom_editor_chapter_override == 0, "LevelEditor _exit_tree resets GameManager.custom_editor_chapter_override to 0")
+	ed.queue_free()
+	await process_frame

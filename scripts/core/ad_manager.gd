@@ -34,6 +34,12 @@ var _rewarded_earned: bool = false
 var _rewarded_finalized: bool = false
 var _rewarded_retry_attempt: int = 0
 var _pending_reward_cb: Callable = Callable()
+var _pending_unavailable_cb: Callable = Callable()
+var _pending_reward_allow_fallback: bool = false
+
+var _net_probe: HTTPRequest = null
+var _probing_network: bool = false
+var force_offline_for_test: bool = false
 
 var _audio_was_muted_before_ad: bool = false
 
@@ -41,6 +47,11 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	is_banner_active = false
 	banner_enabled = false
+	_net_probe = HTTPRequest.new()
+	_net_probe.name = "AdNetProbeHTTP"
+	_net_probe.timeout = 2.5
+	add_child(_net_probe)
+	_net_probe.request_completed.connect(_on_net_probe_completed)
 	if ADS_ENABLED and _is_android_yandex_supported():
 		_init_yandex_plugin()
 
@@ -199,64 +210,116 @@ func _schedule_rewarded_retry() -> void:
 	)
 
 func is_rewarded_ready() -> bool:
-	if not ADS_ENABLED:
+	if not ADS_ENABLED or force_offline_for_test:
 		return false
 	if _yandex_plugin == null:
-		return OS.get_name() != "Android"
-	return _rewarded_loaded and not _rewarded_showing
+		return OS.get_name() != "Android" and OS.has_feature("editor")
+	return _rewarded_loaded and not _rewarded_showing and not _probing_network
+
+func _grant_rewarded_fallback(on_reward_callback: Callable) -> void:
+	rewarded_ad_started.emit()
+	if on_reward_callback.is_valid():
+		on_reward_callback.call()
+	rewarded_ad_completed.emit(true)
+
+func _reject_rewarded_unavailable(on_unavailable_callback: Callable) -> void:
+	if on_unavailable_callback.is_valid():
+		on_unavailable_callback.call()
+	rewarded_ad_completed.emit(false)
 
 func show_rewarded_ad(
 	on_reward_callback: Callable = Callable(),
 	allow_fallback_if_unavailable: bool = false,
 	on_unavailable_callback: Callable = Callable()
 ) -> void:
-	if _rewarded_showing:
+	if _rewarded_showing or _probing_network:
 		return
 
-	if not ADS_ENABLED:
+	if not ADS_ENABLED or force_offline_for_test:
 		if allow_fallback_if_unavailable:
-			rewarded_ad_started.emit()
-			if on_reward_callback.is_valid():
-				on_reward_callback.call()
-			rewarded_ad_completed.emit(true)
+			_grant_rewarded_fallback(on_reward_callback)
 		else:
-			if on_unavailable_callback.is_valid():
-				on_unavailable_callback.call()
-			rewarded_ad_completed.emit(false)
+			_reject_rewarded_unavailable(on_unavailable_callback)
 		return
 
-	# Desktop / non-Android pass-through for testing
+	# Desktop editor pass-through ONLY in editor builds; exported / Android builds never silently bypass ad gates
 	if _yandex_plugin == null:
-		if OS.get_name() != "Android" or allow_fallback_if_unavailable:
-			rewarded_ad_started.emit()
-			if on_reward_callback.is_valid():
-				on_reward_callback.call()
-			rewarded_ad_completed.emit(true)
+		if allow_fallback_if_unavailable or (OS.get_name() != "Android" and OS.has_feature("editor")):
+			_grant_rewarded_fallback(on_reward_callback)
 		else:
-			if on_unavailable_callback.is_valid():
-				on_unavailable_callback.call()
-			rewarded_ad_completed.emit(false)
+			_reject_rewarded_unavailable(on_unavailable_callback)
 		return
 
 	if not _rewarded_loaded:
 		_load_rewarded()
 		if allow_fallback_if_unavailable:
-			rewarded_ad_started.emit()
-			if on_reward_callback.is_valid():
-				on_reward_callback.call()
-			rewarded_ad_completed.emit(true)
+			_grant_rewarded_fallback(on_reward_callback)
 		else:
-			if on_unavailable_callback.is_valid():
-				on_unavailable_callback.call()
-			rewarded_ad_completed.emit(false)
+			_reject_rewarded_unavailable(on_unavailable_callback)
 		return
 
+	_pending_reward_cb = on_reward_callback
+	_pending_unavailable_cb = on_unavailable_callback
+	_pending_reward_allow_fallback = allow_fallback_if_unavailable
+
+	# Strict online reachability check for non-fallback rewarded ads (blocks airplane-mode bypass after preload)
+	if not allow_fallback_if_unavailable and _net_probe != null:
+		_start_online_probe_for_rewarded()
+		return
+
+	_show_loaded_rewarded_now()
+
+func _get_online_probe_url() -> String:
+	var supa_url: String = Env.get_supabase_url().strip_edges()
+	if not supa_url.is_empty():
+		return supa_url + "/rest/v1/"
+	return "https://clients3.google.com/generate_204"
+
+func _start_online_probe_for_rewarded() -> void:
+	_probing_network = true
+	if _net_probe.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		_net_probe.cancel_request()
+	var probe_url := _get_online_probe_url()
+	var headers: PackedStringArray = PackedStringArray()
+	var anon_key: String = Env.get_supabase_anon_key().strip_edges()
+	if not anon_key.is_empty() and probe_url.contains("/rest/v1/"):
+		headers.append("apikey: " + anon_key)
+	var req_err := _net_probe.request(probe_url, headers, HTTPClient.METHOD_HEAD)
+	if req_err != OK:
+		_probing_network = false
+		var unavail_cb := _pending_unavailable_cb
+		_pending_reward_cb = Callable()
+		_pending_unavailable_cb = Callable()
+		_pending_reward_allow_fallback = false
+		_reject_rewarded_unavailable(unavail_cb)
+
+func _on_net_probe_completed(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	if not _probing_network:
+		return
+	_probing_network = false
+	var is_online := (result == HTTPRequest.RESULT_SUCCESS and response_code > 0)
+	if not is_online or force_offline_for_test:
+		var unavail_cb := _pending_unavailable_cb
+		_pending_reward_cb = Callable()
+		_pending_unavailable_cb = Callable()
+		_pending_reward_allow_fallback = false
+		_reject_rewarded_unavailable(unavail_cb)
+		return
+	if _yandex_plugin == null or not _rewarded_loaded:
+		var unavail_cb := _pending_unavailable_cb
+		_pending_reward_cb = Callable()
+		_pending_unavailable_cb = Callable()
+		_pending_reward_allow_fallback = false
+		_reject_rewarded_unavailable(unavail_cb)
+		return
+	_show_loaded_rewarded_now()
+
+func _show_loaded_rewarded_now() -> void:
 	rewarded_ad_started.emit()
 	_rewarded_loaded = false
 	_rewarded_showing = true
 	_rewarded_earned = false
 	_rewarded_finalized = false
-	_pending_reward_cb = on_reward_callback
 	_set_ad_audio_muted(true)
 	_yandex_plugin.call("showRewarded")
 
@@ -264,13 +327,13 @@ func _on_rewarded_earned() -> void:
 	_rewarded_earned = true
 
 func _on_rewarded_dismissed() -> void:
-	_finalize_rewarded(_rewarded_earned)
+	_finalize_rewarded(_rewarded_earned, false)
 
 func _on_rewarded_failed_to_show(err: String) -> void:
 	print("AdManager (Yandex): Rewarded show failed: ", err)
-	_finalize_rewarded(false)
+	_finalize_rewarded(false, true)
 
-func _finalize_rewarded(granted: bool) -> void:
+func _finalize_rewarded(granted: bool, show_failed: bool = false) -> void:
 	if _rewarded_finalized:
 		return
 	_rewarded_finalized = true
@@ -280,9 +343,20 @@ func _finalize_rewarded(granted: bool) -> void:
 	var earned := granted or _rewarded_earned
 	_rewarded_earned = false
 	var cb := _pending_reward_cb
+	var unavail_cb := _pending_unavailable_cb
+	var allow_fb := _pending_reward_allow_fallback
 	_pending_reward_cb = Callable()
+	_pending_unavailable_cb = Callable()
+	_pending_reward_allow_fallback = false
+
 	if earned and cb.is_valid():
 		cb.call()
+	elif not earned and show_failed:
+		if allow_fb and cb.is_valid():
+			earned = true
+			cb.call()
+		elif unavail_cb.is_valid():
+			unavail_cb.call()
 
 	rewarded_ad_completed.emit(earned)
 	_load_rewarded()

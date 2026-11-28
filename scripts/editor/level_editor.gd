@@ -1,14 +1,38 @@
 extends Control
 
 const GRID_SIZE: int = 32
-const MIN_ROW: int = 2 # y = 64px (TopBar osti)
-const MAX_ROW: int = 13 # y = 416..448px (BottomPalette y=460 usti, to'qnashuvsiz)
+const MIN_ROW: int = 2 # Baseline y = 64px (TopBar osti)
+const MAX_ROW: int = 13 # Baseline y = 416..448px (BottomPalette y=460 usti, to'qnashuvsiz)
 
 func _get_canvas_width() -> float:
-	return get_viewport_rect().size.x
+	return maxf(320.0, get_viewport_rect().size.x)
+
+func _get_canvas_height() -> float:
+	return maxf(240.0, get_viewport_rect().size.y)
 
 func _get_cols() -> int:
-	return int(_get_canvas_width() / float(GRID_SIZE))
+	return maxi(10, int(_get_canvas_width() / float(GRID_SIZE)))
+
+func _get_min_row() -> int:
+	var top_limit: float = top_bar.offset_bottom if top_bar else 56.0
+	return maxi(MIN_ROW, int(ceil((top_limit + 4.0) / float(GRID_SIZE))))
+
+func _get_max_row() -> int:
+	var ch: float = _get_canvas_height()
+	var pal_h: float = 80.0
+	if bottom_palette:
+		var measured_h: float = ch - bottom_palette.position.y if bottom_palette.position.y > 0.0 else absf(bottom_palette.offset_top)
+		pal_h = maxf(80.0, measured_h)
+	return maxi(_get_min_row() + 2, int(floor((ch - pal_h - 4.0) / float(GRID_SIZE))) - 1)
+
+func _get_default_floor_row() -> int:
+	return maxi(_get_min_row() + 2, _get_max_row() - 1)
+
+func _chapter_to_bg_level(ch: int) -> int:
+	match clampi(ch, 1, 3):
+		2: return 21
+		3: return 41
+		_: return 1
 
 
 # Asboblar ro'yxati (har birining o'z maxsus SVG belgisi bor)
@@ -44,6 +68,8 @@ const SCENE_PLAYER = preload("res://scenes/player/player.tscn")
 const TrapBiomeVFX := preload("res://scripts/traps/trap_biome_vfx.gd")
 
 var current_slot: int = 1
+var current_chapter: int = 1
+var show_grid: bool = true
 var is_save_mode: bool = true
 var current_tool: String = "platform"
 var player_spawn: Vector2 = Vector2(144, 384)
@@ -54,6 +80,7 @@ var cell_map: Dictionary = {}
 
 var is_testing: bool = false
 var is_pointer_down: bool = false
+var _canvas_touch_index: int = -1
 var last_placed_cell: Vector2i = Vector2i(-1, -1)
 var hover_cell: Vector2i = Vector2i(-1, -1)
 var _playtest_session_id: int = 0
@@ -65,6 +92,8 @@ var card_hov_style := StyleBoxFlat.new()
 var card_act_style := StyleBoxFlat.new()
 
 # Tugmalar va UI nodelar
+@onready var backdrop: Control = get_node_or_null("AtmosphericBackdrop")
+@onready var preview_world: Node2D = get_node_or_null("PreviewWorld")
 @onready var top_bar: Control = $TopBar
 @onready var bottom_palette: Control = $BottomPalette
 @onready var palette_scroll: ScrollContainer = $BottomPalette/Scroll
@@ -78,6 +107,8 @@ var card_act_style := StyleBoxFlat.new()
 @onready var jump_btn: Button = get_node_or_null("PlaytestUI/TouchControls/JumpBtn")
 @onready var toast_lbl: Label = $ToastLabel
 @onready var slot_btn: OptionButton = $TopBar/LeftGroup/SlotSelect
+@onready var biome_btn: Button = get_node_or_null("TopBar/LeftGroup/BiomeBtn")
+@onready var grid_btn: Button = get_node_or_null("TopBar/RightGroup/GridBtn")
 @onready var palette_container: HBoxContainer = $BottomPalette/Scroll/HBox
 @onready var title_lbl: Label = get_node_or_null("TopBar/TitleLabel")
 @onready var back_btn: Button = $TopBar/LeftGroup/BackBtn
@@ -122,6 +153,9 @@ func _ready() -> void:
 	if vp and not vp.size_changed.is_connected(_on_viewport_size_changed):
 		vp.size_changed.connect(_on_viewport_size_changed)
 	
+	if preview_world:
+		preview_world.process_mode = Node.PROCESS_MODE_DISABLED
+	_apply_top_bar_layout()
 	_setup_palette_styles()
 	_setup_palette_scroll()
 	_build_palette()
@@ -129,6 +163,7 @@ func _ready() -> void:
 	_setup_touch_controls()
 	_update_all_texts()
 	_load_slot(current_slot)
+	call_deferred("_apply_top_bar_layout")
 	
 	canvas.draw.connect(_on_canvas_draw)
 	canvas.gui_input.connect(_on_canvas_gui_input)
@@ -142,6 +177,7 @@ func _exit_tree() -> void:
 		_toast_tween.kill()
 	if GameManager:
 		GameManager.is_custom_editor_mode = false
+		GameManager.custom_editor_chapter_override = 0
 		if GameManager.custom_player_died.is_connected(_on_custom_player_died):
 			GameManager.custom_player_died.disconnect(_on_custom_player_died)
 		if GameManager.custom_level_completed.is_connected(_on_custom_level_completed):
@@ -186,6 +222,8 @@ func _on_banner_visibility_changed(_is_visible: bool) -> void:
 func _on_viewport_size_changed() -> void:
 	_apply_top_bar_layout()
 	_apply_playtest_touch_layout()
+	if not is_testing:
+		_rebuild_preview_world()
 	if canvas:
 		canvas.queue_redraw()
 
@@ -194,17 +232,36 @@ func _apply_top_bar_layout() -> void:
 	var banner_h: float = adm.get_top_banner_height() \
 		if adm and adm.has_method("get_top_banner_height") else 0.0
 	var insets := UIResponsive.get_safe_insets(self)
+	var top_inset: float = float(insets.get("top", 0.0))
+	var left_inset: float = float(insets.get("left", 0.0))
+	var right_inset: float = float(insets.get("right", 0.0))
+	var bottom_inset: float = float(insets.get("bottom", 0.0))
+
 	if top_bar:
-		top_bar.offset_top = banner_h
-		top_bar.offset_bottom = banner_h + 56.0
+		var bar_top: float = banner_h + top_inset
+		top_bar.offset_top = bar_top
+		top_bar.offset_bottom = bar_top + 56.0
 		var left_group := top_bar.get_node_or_null("LeftGroup") as Control
 		if left_group:
-			left_group.offset_left = 12.0 + float(insets["left"])
-			left_group.offset_right = 210.0 + float(insets["left"])
+			var lw: float = maxf(240.0, left_group.get_combined_minimum_size().x + 4.0)
+			left_group.offset_left = 12.0 + left_inset
+			left_group.offset_right = 12.0 + left_inset + lw
 		var right_group := top_bar.get_node_or_null("RightGroup") as Control
 		if right_group:
-			right_group.offset_left = -280.0 - float(insets["right"])
-			right_group.offset_right = -12.0 - float(insets["right"])
+			var rw: float = maxf(280.0, right_group.get_combined_minimum_size().x + 4.0)
+			right_group.offset_right = -12.0 - right_inset
+			right_group.offset_left = right_group.offset_right - rw
+
+	if bottom_palette:
+		var pal_h: float = 80.0 + bottom_inset
+		bottom_palette.custom_minimum_size.y = pal_h
+		bottom_palette.offset_top = -pal_h
+		bottom_palette.offset_bottom = 0.0
+		if palette_scroll:
+			palette_scroll.offset_left = 12.0 + left_inset
+			palette_scroll.offset_right = -12.0 - right_inset
+			palette_scroll.offset_top = 8.0
+			palette_scroll.offset_bottom = -8.0 - bottom_inset
 
 func _on_canvas_mouse_exited() -> void:
 	if hover_cell != Vector2i(-1, -1):
@@ -509,6 +566,8 @@ func _update_all_texts() -> void:
 	if back_btn:
 		back_btn.icon = IconFactory.get_icon("arrow_left", 0.8)
 		back_btn.text = " " + LocaleManager.t("btn_back")
+	_update_biome_button()
+	_update_grid_button()
 	_set_save_mode(is_save_mode)
 	if clear_btn:
 		clear_btn.icon = IconFactory.get_icon("trash", 0.8)
@@ -529,40 +588,129 @@ func _update_all_texts() -> void:
 		var lbl: Label = data["lbl"]
 		lbl.text = LocaleManager.t(data["loc_key"])
 
+	call_deferred("_apply_top_bar_layout")
+
+func _get_biome_accent_color(ch: int) -> Color:
+	match clampi(ch, 1, 3):
+		2: return Color("#38bdf8") # Frost Peak cyan
+		3: return Color("#4ade80") # Emerald Woods green
+		_: return Color("#a78bfa") # Twilight Mist violet
+
+func _update_biome_button() -> void:
+	if not biome_btn:
+		return
+	var ch := clampi(current_chapter, 1, 3)
+	biome_btn.text = LocaleManager.t("editor_biome_%d" % ch)
+	biome_btn.add_theme_color_override("font_color", _get_biome_accent_color(ch))
+	call_deferred("_apply_top_bar_layout")
+
+func _update_grid_button() -> void:
+	if not grid_btn:
+		return
+	grid_btn.text = LocaleManager.t("editor_grid_on" if show_grid else "editor_grid_off")
+	grid_btn.add_theme_color_override(
+		"font_color",
+		Color("#e2e8f0") if show_grid else Color("#64748b")
+	)
+	call_deferred("_apply_top_bar_layout")
+
+func _apply_biome(ch: int) -> void:
+	current_chapter = clampi(ch, 1, 3)
+	if GameManager:
+		GameManager.custom_editor_chapter_override = current_chapter
+	if backdrop and backdrop.has_method("set_level_background"):
+		backdrop.set_level_background(_chapter_to_bg_level(current_chapter))
+	_update_biome_button()
+	if not is_testing:
+		_rebuild_preview_world()
+	if canvas:
+		canvas.queue_redraw()
+
+func _on_biome_pressed() -> void:
+	SoundManager.play("click")
+	var next_ch: int = (current_chapter % 3) + 1
+	_apply_biome(next_ch)
+	if not is_save_mode:
+		_set_save_mode(true)
+
+func _on_grid_pressed() -> void:
+	SoundManager.play("click")
+	show_grid = not show_grid
+	_update_grid_button()
+	if canvas:
+		canvas.queue_redraw()
+
 func _snap_to_cell(pos: Vector2) -> Vector2i:
+	var min_r := _get_min_row()
+	var max_r := _get_max_row()
 	var gx: int = clampi(int(pos.x / float(GRID_SIZE)), 0, maxi(0, _get_cols() - 1))
-	var gy: int = clampi(int(pos.y / float(GRID_SIZE)), MIN_ROW, MAX_ROW)
+	var gy: int = clampi(int(pos.y / float(GRID_SIZE)), min_r, max_r)
 	return Vector2i(gx, gy)
 
 func _clamp_cell_for_tool(cell: Vector2i, tool_id: String) -> Vector2i:
 	var cols := _get_cols()
-	var max_col := maxi(0, cols - 1)
+	var min_r := _get_min_row()
+	var max_r := _get_max_row()
 	var min_inner_col := 1 if cols >= 3 else 0
 	var max_inner_col := maxi(min_inner_col, cols - 2)
 	match tool_id:
 		"player":
-			return Vector2i(clampi(cell.x, min_inner_col, max_inner_col), clampi(cell.y, MIN_ROW, MAX_ROW))
+			return Vector2i(clampi(cell.x, min_inner_col, max_inner_col), clampi(cell.y, min_r, max_r))
 		"door", "fake_door":
-			return Vector2i(clampi(cell.x, min_inner_col, max_inner_col), clampi(cell.y, maxi(3, MIN_ROW + 1), MAX_ROW))
+			return Vector2i(clampi(cell.x, min_inner_col, max_inner_col), clampi(cell.y, maxi(3, min_r + 1), max_r))
 		"crusher":
 			var max_crusher_x := maxi(min_inner_col, cols - 3)
-			return Vector2i(clampi(cell.x, min_inner_col, max_crusher_x), clampi(cell.y, MIN_ROW, maxi(MIN_ROW, MAX_ROW - 1)))
+			return Vector2i(clampi(cell.x, min_inner_col, max_crusher_x), clampi(cell.y, min_r, maxi(min_r, max_r - 1)))
 		_:
-			return Vector2i(clampi(cell.x, 0, max_col), clampi(cell.y, MIN_ROW, MAX_ROW))
+			# Indestructible room frame: keep all interior tools strictly inside LeftWall..RightWall
+			return Vector2i(clampi(cell.x, min_inner_col, max_inner_col), clampi(cell.y, min_r, max_r))
 
 func _compute_crusher_target_y(gx: int, gy: int) -> float:
 	var start_y: float = float(gy * GRID_SIZE)
-	for scan_gy in range(gy + 2, MAX_ROW + 1):
+	var max_r := _get_max_row()
+	for scan_gy in range(gy + 2, max_r + 1):
 		for col_offset in [0, 1]:
 			var k := "%d_%d" % [gx + col_offset, scan_gy]
 			if cell_map.has(k):
 				var ct: String = str(cell_map[k].get("type", ""))
 				if ct == "platform" or ct == "trap_floor":
 					return maxf(start_y, float(scan_gy * GRID_SIZE) - 64.0)
-	return maxf(start_y, float((MAX_ROW + 1) * GRID_SIZE) - 64.0)
+	return maxf(start_y, float((max_r + 1) * GRID_SIZE) - 64.0)
 
 func _on_canvas_gui_input(event: InputEvent) -> void:
 	if is_testing:
+		return
+
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed:
+			if _canvas_touch_index == -1:
+				_canvas_touch_index = st.index
+				is_pointer_down = true
+				last_placed_cell = Vector2i(-1, -1)
+				hover_cell = _snap_to_cell(st.position)
+				_apply_tool_at_pos(st.position)
+				canvas.queue_redraw()
+		elif st.index == _canvas_touch_index:
+			_canvas_touch_index = -1
+			is_pointer_down = false
+			last_placed_cell = Vector2i(-1, -1)
+			hover_cell = Vector2i(-1, -1)
+			canvas.queue_redraw()
+		return
+
+	if event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		if _canvas_touch_index == -1:
+			_canvas_touch_index = sd.index
+			is_pointer_down = true
+		if sd.index == _canvas_touch_index:
+			hover_cell = _snap_to_cell(sd.position)
+			_apply_tool_at_pos(sd.position)
+			canvas.queue_redraw()
+		return
+
+	if _canvas_touch_index != -1 or event.device == InputEvent.DEVICE_ID_EMULATION:
 		return
 		
 	if event is InputEventMouseButton:
@@ -597,18 +745,21 @@ func _apply_tool_at_pos(pos: Vector2) -> void:
 		if not erase_key.is_empty():
 			cell_map.erase(erase_key)
 			SoundManager.play("click")
+			_rebuild_preview_world()
 			canvas.queue_redraw()
 		return
 		
 	if current_tool == "player":
 		player_spawn = Vector2(cell.x * GRID_SIZE + 16, cell.y * GRID_SIZE + 32)
 		SoundManager.play("click")
+		_rebuild_preview_world()
 		canvas.queue_redraw()
 		return
 		
 	if current_tool == "door":
 		exit_door_pos = Vector2(cell.x * GRID_SIZE + 16, cell.y * GRID_SIZE + 32)
 		SoundManager.play("click")
+		_rebuild_preview_world()
 		canvas.queue_redraw()
 		return
 		
@@ -643,206 +794,151 @@ func _apply_tool_at_pos(pos: Vector2) -> void:
 			
 	cell_map[key] = elem
 	SoundManager.play("click")
+	_rebuild_preview_world()
 	canvas.queue_redraw()
 
 func _on_canvas_draw() -> void:
+	if is_testing:
+		return
 	var cw := _get_canvas_width()
-	# 1. 32px to'r koordinata nuqtalari (qorong'i atmosfera nuqtalari)
-	for x in range(0, int(cw) + GRID_SIZE, GRID_SIZE):
-		for y in range(MIN_ROW * GRID_SIZE, (MAX_ROW + 1) * GRID_SIZE, GRID_SIZE):
-			canvas.draw_circle(Vector2(x, y), 1.2, Color(0.20, 0.26, 0.38, 0.45))
-			
-	# Asosiy standart pol yo'naltiruvchi chiziq (Row 12, y=384)
-	canvas.draw_dashed_line(Vector2(0, 12 * GRID_SIZE), Vector2(cw, 12 * GRID_SIZE), Color(0.35, 0.45, 0.65, 0.35), 1.2, 8.0)
-	
-	# Maydon chegaralari
-	canvas.draw_line(Vector2(0, MIN_ROW * GRID_SIZE), Vector2(cw, MIN_ROW * GRID_SIZE), Color(0.18, 0.24, 0.35, 0.8), 1.5)
-	canvas.draw_line(Vector2(0, (MAX_ROW + 1) * GRID_SIZE), Vector2(cw, (MAX_ROW + 1) * GRID_SIZE), Color(0.18, 0.24, 0.35, 0.8), 1.5)
-	
-	# 2. Joylashtirilgan elementlarni chizish
+	var min_r := _get_min_row()
+	var max_r := _get_max_row()
+	var floor_r := _get_default_floor_row()
+	var cols := _get_cols()
+
+	# 1. Optional faint editor grid dots & subtle default-floor guide line
+	if show_grid:
+		for gx in range(1, maxi(2, cols)):
+			var px: float = float(gx * GRID_SIZE)
+			for gy in range(min_r, max_r + 2):
+				var py: float = float(gy * GRID_SIZE)
+				canvas.draw_circle(Vector2(px, py), 1.15, Color(0.65, 0.78, 0.95, 0.22))
+		var right_inner_x: float = float(maxi(2, cols - 1) * GRID_SIZE)
+		canvas.draw_dashed_line(
+			Vector2(float(GRID_SIZE), float(floor_r * GRID_SIZE)),
+			Vector2(maxf(float(GRID_SIZE), right_inner_x), float(floor_r * GRID_SIZE)),
+			Color(0.55, 0.72, 0.95, 0.24),
+			1.0,
+			7.0
+		)
+
+	# 2. Editor-only overlays for stealth traps & dynamic trap travel paths
+	# (All actual game art is rendered 100% by real prefabs in PreviewWorld!)
 	for key in cell_map:
-		_draw_cell_element(cell_map[key])
-		
-	# 3. Chiqish darvozasi va O'yinchi
-	_draw_door(exit_door_pos)
-	_draw_player(player_spawn)
-	
-	# 4. Kursor indikatori (Hover)
-	if not is_testing and hover_cell.x >= 0 and hover_cell.y >= MIN_ROW:
+		_draw_editor_overlay_for_element(cell_map[key])
+
+	# 3. Crisp hover placement cursor box
+	if hover_cell.x >= 0 and hover_cell.y >= min_r:
 		var hc := _clamp_cell_for_tool(hover_cell, current_tool)
 		var hx: float = float(hc.x * GRID_SIZE)
 		var hy: float = float(hc.y * GRID_SIZE)
+		var accent := Color("#f87171") if current_tool == "erase" else _get_biome_accent_color(current_chapter)
+		var border_col := Color(accent.r, accent.g, accent.b, 0.90)
+		var fill_col := Color(accent.r, accent.g, accent.b, 0.14)
+		var cursor_rect := Rect2(hx, hy, float(GRID_SIZE), float(GRID_SIZE))
 		if current_tool == "crusher":
-			# 2x2 katak (64x64px)
-			canvas.draw_rect(Rect2(hx, hy, 64.0, 64.0), Color(0.85, 0.92, 1.0, 0.8), false, 2.0)
+			cursor_rect = Rect2(hx, hy, 64.0, 64.0)
 		elif current_tool == "door" or current_tool == "fake_door":
-			# 1x2 katak (32x64px)
-			canvas.draw_rect(Rect2(hx, hy - 32.0, 32.0, 64.0), Color(0.85, 0.92, 1.0, 0.8), false, 2.0)
-		else:
-			# Standart 1x1 katak (32x32px)
-			canvas.draw_rect(Rect2(hx, hy, float(GRID_SIZE), float(GRID_SIZE)), Color(0.85, 0.92, 1.0, 0.8), false, 2.0)
+			cursor_rect = Rect2(hx, hy - 32.0, 32.0, 64.0)
+		canvas.draw_rect(cursor_rect, fill_col, true)
+		canvas.draw_rect(cursor_rect, border_col, false, 2.0)
 
-func _draw_cell_element(elem: Dictionary) -> void:
-	var t: String = elem.get("type", "platform")
+func _draw_dashed_rect(rect: Rect2, col: Color, width: float = 1.4, dash: float = 4.0) -> void:
+	var tl := rect.position
+	var tr := Vector2(rect.end.x, rect.position.y)
+	var br := rect.end
+	var bl := Vector2(rect.position.x, rect.end.y)
+	canvas.draw_dashed_line(tl, tr, col, width, dash)
+	canvas.draw_dashed_line(tr, br, col, width, dash)
+	canvas.draw_dashed_line(br, bl, col, width, dash)
+	canvas.draw_dashed_line(bl, tl, col, width, dash)
+
+func _draw_editor_overlay_for_element(elem: Dictionary) -> void:
+	var t: String = str(elem.get("type", "platform"))
 	var gx: int = int(elem.get("gx", 0))
 	var gy: int = int(elem.get("gy", 0))
 	var x: float = float(gx * GRID_SIZE)
 	var y: float = float(gy * GRID_SIZE)
 	var sz := float(GRID_SIZE)
-	
+
 	match t:
-		"platform":
-			canvas.draw_rect(Rect2(x, y, sz, sz), Color("#0a0b10"), true)
-			var above_key := "%d_%d" % [gx, gy - 1]
-			if not cell_map.has(above_key) or cell_map[above_key].get("type") != "platform":
-				canvas.draw_rect(Rect2(x, y, sz, 2.0), Color("#262e3e"), true)
 		"trap_floor":
-			canvas.draw_rect(Rect2(x, y, sz, sz), Color("#1e1218"), true)
-			canvas.draw_line(Vector2(x, y), Vector2(x + sz, y + sz), Color("#ef4444", 0.4), 1.5)
-			canvas.draw_rect(Rect2(x, y, sz, 2.0), Color("#f87171"), true)
-		"spikes":
-			var pts1 := PackedVector2Array([
-				Vector2(x + 2.0, y + sz),
-				Vector2(x + 8.0, y + 8.0),
-				Vector2(x + 14.0, y + sz)
-			])
-			var pts2 := PackedVector2Array([
-				Vector2(x + 18.0, y + sz),
-				Vector2(x + 24.0, y + 8.0),
-				Vector2(x + 30.0, y + sz)
-			])
-			canvas.draw_colored_polygon(pts1, Color("#0c0e14"))
-			canvas.draw_colored_polygon(pts2, Color("#0c0e14"))
-			canvas.draw_line(pts1[0], pts1[1], Color("#3a455a"), 1.0)
-			canvas.draw_line(pts2[0], pts2[1], Color("#3a455a"), 1.0)
-			canvas.draw_rect(Rect2(x, y + sz - 2.0, sz, 2.0), Color("#181e28"), true)
+			# Subtle stealth indicator so creator knows which floor tiles are trap-floors
+			canvas.draw_rect(Rect2(x, y, sz, sz), Color(0.95, 0.28, 0.28, 0.14), true)
+			_draw_dashed_rect(Rect2(x + 1.0, y + 1.0, sz - 2.0, sz - 2.0), Color(0.98, 0.45, 0.35, 0.78), 1.4, 4.0)
+			canvas.draw_line(Vector2(x + 6.0, y + 6.0), Vector2(x + sz - 6.0, y + sz - 6.0), Color(0.98, 0.45, 0.35, 0.55), 1.2)
 		"pop_up_spikes":
-			canvas.draw_rect(Rect2(x, y + sz - 4.0, sz, 4.0), Color("#141822"), true)
-			canvas.draw_line(Vector2(x + 8, y + sz - 4), Vector2(x + 16, y + 14), Color("#ef4444"), 2.0)
-			canvas.draw_line(Vector2(x + 24, y + sz - 4), Vector2(x + 16, y + 14), Color("#ef4444"), 2.0)
+			# Subtle upward chevron + dashed outline for hidden retracted pop-up spikes
+			_draw_dashed_rect(Rect2(x + 1.0, y + 1.0, sz - 2.0, sz - 2.0), Color(0.96, 0.32, 0.38, 0.72), 1.3, 4.0)
+			canvas.draw_line(Vector2(x + 8.0, y + sz - 6.0), Vector2(x + 16.0, y + 10.0), Color(0.98, 0.40, 0.42, 0.85), 1.8)
+			canvas.draw_line(Vector2(x + 24.0, y + sz - 6.0), Vector2(x + 16.0, y + 10.0), Color(0.98, 0.40, 0.42, 0.85), 1.8)
+		"fake_door":
+			# Subtle violet dashed frame so fake door is distinguishable from real ExitDoor in Edit Mode
+			var fd_rect := Rect2(x - 6.0, y + sz - 60.0, 44.0, 60.0)
+			canvas.draw_rect(fd_rect, Color(0.68, 0.32, 0.96, 0.12), true)
+			_draw_dashed_rect(fd_rect, Color(0.76, 0.48, 1.0, 0.85), 1.5, 5.0)
 		"saw":
-			var c := Vector2(x + 16, y + 16)
-			var srad_m: float = float(elem.get("radius", 16.0))
+			var c := Vector2(x + 16.0, y + 16.0)
 			var move_dist: float = float(elem.get("move_distance", 64.0))
 			var end_c := c + Vector2(move_dist, 0.0)
-			canvas.draw_dashed_line(c, end_c, Color(0.95, 0.45, 0.25, 0.55), 1.5, 4.0)
-			canvas.draw_circle(end_c, 3.0, Color(0.95, 0.45, 0.25, 0.65))
-			canvas.draw_circle(c, srad_m, Color("#3f3f46"))
-			canvas.draw_circle(c, srad_m * 0.44, Color("#dc2626"))
-			canvas.draw_circle(c, 2.5, Color("#f8fafc"))
+			canvas.draw_dashed_line(c, end_c, Color(0.98, 0.55, 0.30, 0.70), 1.6, 5.0)
+			canvas.draw_circle(end_c, 3.5, Color(0.98, 0.55, 0.30, 0.85))
 		"circular_saw":
-			var center := Vector2(x + 16, y + 16)
+			var center := Vector2(x + 16.0, y + 16.0)
 			var orad: float = float(elem.get("orbit_radius", 64.0))
-			var srad: float = float(elem.get("saw_radius", 16.0))
-			canvas.draw_arc(center, orad, 0, TAU, 32, Color(0.9, 0.4, 0.4, 0.25), 1.0)
-			canvas.draw_circle(center, 4.0, Color("#334155"))
-			var bpos := center + Vector2(orad, 0)
-			canvas.draw_line(center, bpos, Color("#475569"), 2.0)
-			canvas.draw_circle(bpos, srad, Color("#94a3b8"))
-			canvas.draw_circle(bpos, srad * 0.65, Color("#dc2626"))
-			canvas.draw_circle(bpos, 2.5, Color("#f8fafc"))
+			canvas.draw_arc(center, orad, 0.0, TAU, 36, Color(0.95, 0.45, 0.45, 0.38), 1.3)
 		"crusher":
-			# Pastga tushish yo'li preview chizig'i
 			var drop_target_y: float = _compute_crusher_target_y(gx, gy)
 			var drop_bottom_y: float = drop_target_y + 64.0
 			if drop_bottom_y > y + 66.0:
 				canvas.draw_dashed_line(
 					Vector2(x + 32.0, y + 64.0),
 					Vector2(x + 32.0, drop_bottom_y),
-					Color(0.95, 0.40, 0.40, 0.45),
-					1.5,
+					Color(0.96, 0.42, 0.42, 0.62),
+					1.6,
 					5.0
 				)
 				canvas.draw_line(
 					Vector2(x + 12.0, drop_bottom_y),
 					Vector2(x + 52.0, drop_bottom_y),
-					Color(0.95, 0.40, 0.40, 0.55),
-					1.5
+					Color(0.96, 0.42, 0.42, 0.72),
+					1.6
 				)
-			# 2x standart: 64x64px siluet blok
-			canvas.draw_rect(Rect2(x, y, 64, 64), Color("#0c0e14"), true)
-			canvas.draw_line(Vector2(x, y + 1), Vector2(x + 64, y + 1), Color("#2a3548"), 2.0)
-			for i in range(4):
-				var p1 := Vector2(x + float(i) * 16.0, y + 64.0)
-				var p2 := Vector2(x + (float(i) + 0.5) * 16.0, y + 74.0)
-				var p3 := Vector2(x + float(i + 1) * 16.0, y + 64.0)
-				canvas.draw_colored_polygon(PackedVector2Array([p1, p2, p3]), Color("#0c0e14"))
-				canvas.draw_line(p1, p2, Color("#2a3548"), 1.0)
-		"spring":
-			canvas.draw_rect(Rect2(x + 2, y + sz - 6.0, sz - 4.0, 6.0), Color("#181e28"), true)
-			canvas.draw_rect(Rect2(x + 4, y + 10.0, sz - 8.0, 4.0), Color("#f59e0b"), true)
-			canvas.draw_line(Vector2(x + 8, y + sz - 6), Vector2(x + sz - 8, y + 20), Color("#94a3b8"), 2.5)
-			canvas.draw_line(Vector2(x + sz - 8, y + 20), Vector2(x + 8, y + 14), Color("#cbd5e1"), 2.5)
-			canvas.draw_line(Vector2(x + 8, y + 14), Vector2(x + 16, y + 10), Color("#94a3b8"), 2.5)
-			canvas.draw_rect(Rect2(x + 2, y + 6.0, sz - 4.0, 4.0), Color("#475569"), true)
 		"falling":
-			var f_pts := PackedVector2Array([
-				Vector2(x, y),
-				Vector2(x + sz, y),
-				Vector2(x + 16.0, y + sz)
-			])
-			canvas.draw_colored_polygon(f_pts, Color("#e11d48"))
-			canvas.draw_line(Vector2(x, y), Vector2(x + 16.0, y + sz), Color("#fb7185"), 1.2)
-			canvas.draw_line(Vector2(x + 16.0, y + sz), Vector2(x + sz, y), Color("#881337"), 1.2)
-		"fake_door":
-			var fdw: float = 32.0
-			var fdh: float = 56.0
-			var fx: float = x
-			var fy: float = y + sz - fdh
-			canvas.draw_rect(Rect2(fx, fy, fdw, fdh), Color("#241433"), true)
-			canvas.draw_rect(Rect2(fx, fy, fdw, 3.0), Color("#a855f7"), true)
-			canvas.draw_circle(Vector2(fx + 10, fy + 32.0), 2.5, Color("#ef4444"))
-			canvas.draw_circle(Vector2(fx + 22, fy + 32.0), 2.5, Color("#ef4444"))
+			var max_y: float = float((_get_max_row() + 1) * GRID_SIZE)
+			var drop_end_y: float = minf(max_y, y + 128.0)
+			canvas.draw_dashed_line(
+				Vector2(x + 16.0, y + sz),
+				Vector2(x + 16.0, drop_end_y),
+				Color(0.95, 0.35, 0.48, 0.45),
+				1.3,
+				4.0
+			)
 
-func _draw_door(pos: Vector2) -> void:
-	# Monumental glowing white portal arch (Exit Door)
-	var dw: float = 44.0
-	var dh: float = 58.0
-	var half_w := dw / 2.0
-	var post_w := 5.0
-	var lintel_h := 5.5
-	var dx := pos.x
-	var dy := pos.y
-	
-	# Tashqi aura
-	canvas.draw_rect(Rect2(dx - half_w - 3.0, dy - dh - 3.0, dw + 6.0, dh + 3.0), Color(0.95, 0.98, 1.0, 0.20), true)
-	
-	# Qora ichki bo'shliq
-	canvas.draw_rect(Rect2(dx - half_w + post_w, dy - dh + lintel_h, dw - post_w * 2.0, dh - lintel_h), Color("#05070c"), true)
-	
-	# Nur ustuni
-	canvas.draw_rect(Rect2(dx - 7.0, dy - dh + lintel_h + 1.0, 14.0, dh - lintel_h - 1.0), Color(0.85, 0.95, 1.0, 0.45), true)
-	canvas.draw_rect(Rect2(dx - 2.5, dy - dh + lintel_h + 1.0, 5.0, dh - lintel_h - 1.0), Color(1.0, 1.0, 1.0, 0.85), true)
-	
-	# Oq ramka
-	var frame_col := Color(1.0, 1.0, 1.0)
-	canvas.draw_rect(Rect2(dx - half_w, dy - dh, post_w, dh), frame_col, true)
-	canvas.draw_rect(Rect2(dx + half_w - post_w, dy - dh, post_w, dh), frame_col, true)
-	canvas.draw_rect(Rect2(dx - half_w, dy - dh, dw, lintel_h), frame_col, true)
-	canvas.draw_rect(Rect2(dx - half_w - 2.0, dy - dh, dw + 4.0, 2.5), frame_col, true)
-	
-	# Poydevor
-	canvas.draw_line(Vector2(dx - half_w - 2.5, dy), Vector2(dx + half_w + 2.5, dy), frame_col, 2.0)
-	
-	# Ustidagi ▼ indikator
-	var tri_pts := PackedVector2Array([
-		Vector2(dx - 6.0, dy - dh - 10.0),
-		Vector2(dx + 6.0, dy - dh - 10.0),
-		Vector2(dx, dy - dh - 2.0)
-	])
-	canvas.draw_colored_polygon(tri_pts, frame_col)
+# --- WYSIWYG PreviewWorld & PlaytestWorld (100% visual parity!) ---
+func _clear_preview_world() -> void:
+	if not preview_world:
+		return
+	for c in preview_world.get_children():
+		preview_world.remove_child(c)
+		c.queue_free()
 
-func _draw_player(pos: Vector2) -> void:
-	var pw: float = 28.0
-	var ph: float = 32.0
-	var r := Rect2(pos.x - pw / 2.0, pos.y - ph, pw, ph)
-	canvas.draw_rect(r, Color("#181520"), true)
-	canvas.draw_rect(r, Color("#342f3a"), false, 1.2)
-	# Ko'zlar
-	canvas.draw_circle(Vector2(pos.x - 5, pos.y - 18), 3.0, Color(1, 1, 1, 1))
-	canvas.draw_circle(Vector2(pos.x + 5, pos.y - 18), 3.0, Color(1, 1, 1, 1))
-	canvas.draw_circle(Vector2(pos.x - 4, pos.y - 18), 1.5, Color(0, 0, 0, 1))
-	canvas.draw_circle(Vector2(pos.x + 6, pos.y - 18), 1.5, Color(0, 0, 0, 1))
+func _strip_preview_groups_recursive(node: Node) -> void:
+	for grp in ["player", "traps", "ceiling_platforms"]:
+		if node.is_in_group(grp):
+			node.remove_from_group(grp)
+	for child in node.get_children():
+		_strip_preview_groups_recursive(child)
+
+func _rebuild_preview_world() -> void:
+	if not preview_world or is_testing:
+		return
+	_clear_preview_world()
+	preview_world.process_mode = Node.PROCESS_MODE_DISABLED
+	preview_world.visible = true
+	_build_world_into(preview_world, true)
+	for c in preview_world.get_children():
+		_strip_preview_groups_recursive(c)
 
 # --- Playtest rejimi ---
 func _on_test_pressed() -> void:
@@ -850,15 +946,20 @@ func _on_test_pressed() -> void:
 	_playtest_session_id += 1
 	is_testing = true
 	is_pointer_down = false
+	_canvas_touch_index = -1
 	hover_cell = Vector2i(-1, -1)
 	top_bar.visible = false
 	bottom_palette.visible = false
 	canvas.visible = false
+	if preview_world:
+		_clear_preview_world()
+		preview_world.visible = false
 	playtest_ui.visible = true
 	_update_playtest_touch_visibility()
 	_apply_playtest_touch_layout()
 	
 	GameManager.is_custom_editor_mode = true
+	GameManager.custom_editor_chapter_override = current_chapter
 	SoundManager.set_gameplay_mode(true)
 	_spawn_test_world()
 
@@ -876,11 +977,21 @@ func _on_stop_test_pressed() -> void:
 	top_bar.visible = true
 	bottom_palette.visible = true
 	canvas.visible = true
+	_rebuild_preview_world()
 	canvas.queue_redraw()
 
 func _spawn_test_world() -> void:
 	_clear_test_world()
-	
+	_build_world_into(playtest_world, false)
+
+func _build_world_into(target_world: Node2D, is_preview: bool) -> void:
+	if not target_world:
+		return
+	var cw := _get_canvas_width()
+	var ch := _get_canvas_height()
+	var floor_r := _get_default_floor_row()
+	var max_r := _get_max_row()
+
 	# 1. Platformalarni (gy, gx) bo'yicha tartiblab gorizontal birlashtiramiz (o'ngdan-chapga dublikatlarsiz!)
 	var platform_cells: Array[Dictionary] = []
 	for key in cell_map:
@@ -894,6 +1005,10 @@ func _spawn_test_world() -> void:
 			return ay < by
 		return int(a.get("gx", 0)) < int(b.get("gx", 0))
 	)
+
+	var floor_ext_container := Node2D.new()
+	floor_ext_container.name = "FloorExtensions"
+	target_world.add_child(floor_ext_container)
 	
 	var processed_platforms: Dictionary = {}
 	for pe in platform_cells:
@@ -923,7 +1038,27 @@ func _spawn_test_world() -> void:
 		plat.set("platform_size", Vector2(span * GRID_SIZE, GRID_SIZE))
 		plat.set("is_extension_or_wall", has_above)
 		plat.position = Vector2(float(gx * GRID_SIZE), float(gy * GRID_SIZE))
-		playtest_world.add_child(plat)
+		target_world.add_child(plat)
+
+		# Deep dark silhouette skirt below solid floor tiles (just like real campaign levels)
+		if gy >= floor_r and gy <= max_r:
+			var skirt_y: float = float((gy + 1) * GRID_SIZE)
+			var skirt_h: float = maxf(32.0, ch - skirt_y + 32.0)
+			var run_start: int = -1
+			for offset_x in range(span + 1):
+				var cur_gx: int = gx + offset_x
+				var needs_skirt: bool = offset_x < span and not cell_map.has("%d_%d" % [cur_gx, gy + 1])
+				if needs_skirt and run_start == -1:
+					run_start = cur_gx
+				elif not needs_skirt and run_start != -1:
+					var run_span: int = cur_gx - run_start
+					var ext_plat = SCENE_PLATFORM.instantiate()
+					ext_plat.name = "FloorExtension_%d_%d" % [run_start, gy]
+					ext_plat.set("platform_size", Vector2(run_span * GRID_SIZE, skirt_h))
+					ext_plat.set("is_extension_or_wall", true)
+					ext_plat.position = Vector2(float(run_start * GRID_SIZE), skirt_y)
+					floor_ext_container.add_child(ext_plat)
+					run_start = -1
 	
 	# 2. Qolgan barcha tuzoqlar va obyektlarni yaratish
 	for key in cell_map:
@@ -982,37 +1117,47 @@ func _spawn_test_world() -> void:
 				node.position = Vector2(x + 16, y + 32)
 				
 		if node:
-			playtest_world.add_child(node)
+			target_world.add_child(node)
 			
-	# Chiqish darvozasi
+	# 3. Chiqish darvozasi
 	var door = SCENE_EXIT_DOOR.instantiate()
+	door.name = "ExitDoor"
 	door.position = exit_door_pos
-	playtest_world.add_child(door)
+	target_world.add_child(door)
 
-	# Chegaraviy devorlar va shift
-	var cw := _get_canvas_width()
+	# 4. Indestructible structural room frame (LeftWall, RightWall, Ceiling matching full viewport)
 	var left_w = SCENE_PLATFORM.instantiate()
 	left_w.name = "LeftWall"
 	left_w.position = Vector2(0, 0)
-	left_w.set("platform_size", Vector2(32, 540))
+	left_w.set("platform_size", Vector2(32, ch))
 	left_w.set("is_extension_or_wall", true)
-	playtest_world.add_child(left_w)
+	target_world.add_child(left_w)
 	
+	var cols := _get_cols()
+	var right_wall_x: float = float(maxi(1, cols - 1) * GRID_SIZE)
+	var right_wall_w: float = maxf(float(GRID_SIZE), cw - right_wall_x)
 	var right_w = SCENE_PLATFORM.instantiate()
 	right_w.name = "RightWall"
-	right_w.position = Vector2(cw - 32, 0)
-	right_w.set("platform_size", Vector2(32, 540))
+	right_w.position = Vector2(right_wall_x, 0)
+	right_w.set("platform_size", Vector2(right_wall_w, ch))
 	right_w.set("is_extension_or_wall", true)
-	playtest_world.add_child(right_w)
+	target_world.add_child(right_w)
 	
 	var ceiling = SCENE_PLATFORM.instantiate()
 	ceiling.name = "Ceiling"
 	ceiling.position = Vector2(0, 0)
 	ceiling.set("platform_size", Vector2(cw, 60))
-	playtest_world.add_child(ceiling)
+	target_world.add_child(ceiling)
 	
-	# O'yinchi (faqat bitta marta yaratiladi!)
-	_spawn_test_player_once()
+	# 5. O'yinchi
+	if is_preview:
+		var preview_player = SCENE_PLAYER.instantiate()
+		preview_player.name = "PreviewPlayer"
+		preview_player.position = player_spawn
+		preview_player.spawn_position = player_spawn
+		target_world.add_child(preview_player)
+	else:
+		_spawn_test_player_once()
 
 func _spawn_test_player_once() -> void:
 	for p in get_tree().get_nodes_in_group("player"):
@@ -1076,34 +1221,44 @@ func _on_slot_selected(idx: int) -> void:
 
 func _snap_door_pos(raw: Vector2) -> Vector2:
 	var cols := _get_cols()
+	var min_r := _get_min_row()
+	var max_r := _get_max_row()
 	var min_x := 1 if cols >= 3 else 0
 	var max_x := maxi(min_x, cols - 2)
 	var gx: int = clampi(int(floor(raw.x / float(GRID_SIZE))), min_x, max_x)
-	var gy: int = clampi(int(round(raw.y / float(GRID_SIZE))), maxi(4, MIN_ROW + 2), MAX_ROW + 1)
+	var gy: int = clampi(int(round(raw.y / float(GRID_SIZE))), maxi(4, min_r + 2), max_r + 1)
 	return Vector2(float(gx * GRID_SIZE + 16), float(gy * GRID_SIZE))
 
 func _snap_player_pos(raw: Vector2) -> Vector2:
 	var cols := _get_cols()
+	var min_r := _get_min_row()
+	var max_r := _get_max_row()
 	var min_x := 1 if cols >= 3 else 0
 	var max_x := maxi(min_x, cols - 2)
 	var gx: int = clampi(int(floor(raw.x / float(GRID_SIZE))), min_x, max_x)
-	var gy: int = clampi(int(round(raw.y / float(GRID_SIZE))), MIN_ROW + 1, MAX_ROW + 1)
+	var gy: int = clampi(int(round(raw.y / float(GRID_SIZE))), min_r + 1, max_r + 1)
 	return Vector2(float(gx * GRID_SIZE + 16), float(gy * GRID_SIZE))
 
 func _load_slot(slot: int) -> void:
 	cell_map.clear()
-	var data: Dictionary = CustomLevelManager.load_custom_level(slot)
-	var raw_p = data.get("player_spawn", [144, 384])
+	var cols := _get_cols()
+	var floor_r := _get_default_floor_row()
+	var data: Dictionary = CustomLevelManager.load_custom_level(slot, cols, floor_r)
+	var loaded_ch: int = clampi(int(data.get("chapter", 1)), 1, 3)
+
+	var default_floor_y: float = float(floor_r * GRID_SIZE)
+	var raw_p = data.get("player_spawn", [144, default_floor_y])
 	if raw_p is Array and raw_p.size() >= 2:
 		player_spawn = _snap_player_pos(Vector2(float(raw_p[0]), float(raw_p[1])))
 	else:
-		player_spawn = _snap_player_pos(Vector2(144.0, 384.0))
+		player_spawn = _snap_player_pos(Vector2(144.0, default_floor_y))
 	
-	var raw_d = data.get("exit_door", [848, 384])
+	var default_door_x: float = float(clampi(cols - 4, 3, cols - 2) * GRID_SIZE + 16)
+	var raw_d = data.get("exit_door", [default_door_x, default_floor_y])
 	if raw_d is Array and raw_d.size() >= 2:
 		exit_door_pos = _snap_door_pos(Vector2(float(raw_d[0]), float(raw_d[1])))
 	else:
-		exit_door_pos = _snap_door_pos(Vector2(848.0, 384.0))
+		exit_door_pos = _snap_door_pos(Vector2(default_door_x, default_floor_y))
 	
 	var raw_elements = data.get("elements", [])
 	if raw_elements is Array:
@@ -1113,6 +1268,9 @@ func _load_slot(slot: int) -> void:
 			var t: String = str(elem.get("type", "platform"))
 			var gx: int = int(elem.get("gx", int(elem.get("x", 0) / float(GRID_SIZE))))
 			var gy: int = int(elem.get("gy", int(elem.get("y", 0) / float(GRID_SIZE))))
+			# Skip legacy saved wall columns (gx == 0 or gx >= cols - 1) since room frame is permanent
+			if t == "platform" and (gx <= 0 or gx >= cols - 1):
+				continue
 			var clamped := _clamp_cell_for_tool(Vector2i(gx, gy), t)
 			var key := "%d_%d" % [clamped.x, clamped.y]
 			var clean_elem: Dictionary = elem.duplicate()
@@ -1122,7 +1280,7 @@ func _load_slot(slot: int) -> void:
 			clean_elem["y"] = clamped.y * GRID_SIZE
 			cell_map[key] = clean_elem
 		
-	canvas.queue_redraw()
+	_apply_biome(loaded_ch)
 	
 	var file_path := CustomLevelManager.get_slot_path(slot)
 	_set_save_mode(not FileAccess.file_exists(file_path))
@@ -1138,6 +1296,7 @@ func _set_save_mode(save_mode: bool) -> void:
 		save_btn.icon = IconFactory.get_icon("load", 0.8)
 		save_btn.text = " " + LocaleManager.t("btn_load")
 		save_btn.add_theme_color_override("font_color", Color(0.38, 0.85, 1.0, 1))
+	call_deferred("_apply_top_bar_layout")
 
 func _on_save_pressed() -> void:
 	SoundManager.play("click")
@@ -1148,6 +1307,7 @@ func _on_save_pressed() -> void:
 			
 		var data := {
 			"name": "Slot %d Zonasi" % current_slot,
+			"chapter": current_chapter,
 			"player_spawn": [player_spawn.x, player_spawn.y],
 			"exit_door": [exit_door_pos.x, exit_door_pos.y],
 			"elements": elements_list
@@ -1184,8 +1344,19 @@ func _find_erasable_key_at_cell(cell: Vector2i) -> String:
 func _on_clear_pressed() -> void:
 	SoundManager.play("click")
 	cell_map.clear()
-	player_spawn = _snap_player_pos(Vector2(144, 384))
-	exit_door_pos = _snap_door_pos(Vector2(848, 384))
+	var cols := _get_cols()
+	var floor_r := _get_default_floor_row()
+	var clean_data: Dictionary = CustomLevelManager.get_default_level(cols, floor_r)
+	for elem in clean_data.get("elements", []):
+		if elem is Dictionary:
+			var gx: int = int(elem.get("gx", 1))
+			var gy: int = int(elem.get("gy", floor_r))
+			cell_map["%d_%d" % [gx, gy]] = elem.duplicate()
+	var raw_p: Array = clean_data.get("player_spawn", [144, floor_r * GRID_SIZE])
+	var raw_d: Array = clean_data.get("exit_door", [clampi(cols - 4, 3, cols - 2) * GRID_SIZE + 16, floor_r * GRID_SIZE])
+	player_spawn = _snap_player_pos(Vector2(float(raw_p[0]), float(raw_p[1])))
+	exit_door_pos = _snap_door_pos(Vector2(float(raw_d[0]), float(raw_d[1])))
+	_rebuild_preview_world()
 	canvas.queue_redraw()
 	_show_toast(LocaleManager.t("cleared_notice"))
 	_set_save_mode(true)
@@ -1195,6 +1366,7 @@ func _on_back_pressed() -> void:
 	_playtest_session_id += 1
 	_release_all_touch_actions()
 	GameManager.is_custom_editor_mode = false
+	GameManager.custom_editor_chapter_override = 0
 	SoundManager.set_gameplay_mode(false)
 	var adm = get_node_or_null("/root/AdManager")
 	if adm and adm.has_method("show_banner"):

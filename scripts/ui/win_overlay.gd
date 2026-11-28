@@ -1,6 +1,8 @@
 extends Control
 class_name WinOverlay
 
+const OfflineOverlayScript := preload("res://scripts/ui/offline_overlay.gd")
+
 @onready var crown_icon: TextureRect = $CrownIcon
 @onready var spotlight_fx: Control = $SpotlightFX
 @onready var line_accent: Control = $LineAccent
@@ -19,6 +21,7 @@ var last_deaths: int = 0
 var last_stars: int = 1
 var anim_time: float = 0.0
 var _next_requires_ad_unlock: bool = false
+var offline_overlay: Control = null
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -43,6 +46,23 @@ func _ready() -> void:
 	if replay_btn: replay_btn.pressed.connect(_on_replay_pressed)
 	if map_btn: map_btn.pressed.connect(_on_map_pressed)
 	if home_btn: home_btn.pressed.connect(_on_home_pressed)
+	_setup_offline_overlay()
+
+func _setup_offline_overlay() -> void:
+	if offline_overlay != null:
+		return
+	offline_overlay = OfflineOverlayScript.new()
+	offline_overlay.name = "OfflineOverlay"
+	offline_overlay.show_close_button = true
+	offline_overlay.z_index = 100
+	add_child(offline_overlay)
+	offline_overlay.retry_pressed.connect(_on_next_pressed)
+
+func _show_offline_overlay() -> void:
+	if offline_overlay == null:
+		_setup_offline_overlay()
+	if offline_overlay and offline_overlay.has_method("show_overlay"):
+		offline_overlay.show_overlay()
 
 func _exit_tree() -> void:
 	if GameManager:
@@ -56,6 +76,8 @@ func _exit_tree() -> void:
 		LocaleManager.language_changed.disconnect(_on_language_changed)
 
 func _on_level_started_hide(_lvl: int) -> void:
+	if offline_overlay and offline_overlay.has_method("hide_overlay"):
+		offline_overlay.hide_overlay()
 	visible = false
 
 func _process(delta: float) -> void:
@@ -267,16 +289,17 @@ func _on_next_pressed() -> void:
 				func():
 					SaveManager.unlock_level_via_ad(next_lvl)
 					_next_requires_ad_unlock = false
+					if offline_overlay and offline_overlay.has_method("hide_overlay"):
+						offline_overlay.hide_overlay()
 					visible = false
 					GameManager.start_game(next_lvl),
 				false,
 				func():
-					if subtitle:
-						subtitle.text = LocaleManager.t("ad_loading_msg")
+					_show_offline_overlay()
 			)
 			return
-		SaveManager.unlock_level_via_ad(next_lvl)
-		_next_requires_ad_unlock = false
+		_show_offline_overlay()
+		return
 	visible = false
 	GameManager.start_game(next_lvl)
 

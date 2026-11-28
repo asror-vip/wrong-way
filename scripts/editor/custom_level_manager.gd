@@ -30,16 +30,16 @@ func save_custom_level(slot: int, data: Dictionary) -> bool:
 	file.close()
 	return true
 
-func load_custom_level(slot: int) -> Dictionary:
+func load_custom_level(slot: int, cols: int = 30, floor_row: int = 12) -> Dictionary:
 	if slot < 1 or slot > MAX_SLOTS:
-		return get_default_level()
+		return get_default_level(cols, floor_row)
 	var file_path := get_slot_path(slot)
 	if not FileAccess.file_exists(file_path):
-		return get_default_level()
+		return get_default_level(cols, floor_row)
 		
 	var file := FileAccess.open(file_path, FileAccess.READ)
 	if file == null:
-		return get_default_level()
+		return get_default_level(cols, floor_row)
 		
 	var content := file.get_as_text()
 	file.close()
@@ -48,40 +48,33 @@ func load_custom_level(slot: int) -> Dictionary:
 	var err := json.parse(content)
 	if err != OK or not (json.data is Dictionary):
 		push_warning("CustomLevelManager: JSON o'qishda xatolik, standart daraja yuklanadi")
-		return get_default_level()
+		return get_default_level(cols, floor_row)
 		
 	return json.data as Dictionary
 
-func get_default_level() -> Dictionary:
+func get_default_level(cols: int = 30, floor_row: int = 12) -> Dictionary:
+	var safe_cols: int = maxi(10, cols)
+	var safe_floor_row: int = maxi(4, floor_row)
 	var default_elements: Array = []
-	
-	# Chap devor (gx = 0, gy = 3..12)
-	for gy in range(3, 13):
-		default_elements.append({"type": "platform", "gx": 0, "gy": gy, "x": 0, "y": gy * 32})
-	
-	# O'ng devor (gx = 29, gy = 3..12)
-	for gy in range(3, 13):
-		default_elements.append({"type": "platform", "gx": 29, "gy": gy, "x": 29 * 32, "y": gy * 32})
-		
-	# Chap pol (gx = 1..10, gy = 12)
-	for gx in range(1, 11):
-		default_elements.append({"type": "platform", "gx": gx, "gy": 12, "x": gx * 32, "y": 12 * 32})
-		
-	# O'rta tuzoq pol (gx = 11..14, gy = 12)
-	for gx in range(11, 15):
-		default_elements.append({"type": "trap_floor", "gx": gx, "gy": 12, "x": gx * 32, "y": 12 * 32})
-		
-	# O'ng pol (gx = 15..28, gy = 12)
-	for gx in range(15, 29):
-		default_elements.append({"type": "platform", "gx": gx, "gy": 12, "x": gx * 32, "y": 12 * 32})
-		
-	# Boshlang'ich tikanlar (gx = 19..20, gy = 11) - pol ustida
-	default_elements.append({"type": "spikes", "gx": 19, "gy": 11, "x": 19 * 32, "y": 11 * 32})
-	default_elements.append({"type": "spikes", "gx": 20, "gy": 11, "x": 20 * 32, "y": 11 * 32})
+
+	# Toza, tuzoqsiz boshlang'ich pol (chap devordan o'ng devorgacha — ZERO pre-placed traps)
+	for gx in range(1, safe_cols - 1):
+		default_elements.append({
+			"type": "platform",
+			"gx": gx,
+			"gy": safe_floor_row,
+			"x": gx * GRID_SIZE,
+			"y": safe_floor_row * GRID_SIZE
+		})
+
+	var floor_y: int = safe_floor_row * GRID_SIZE
+	var door_gx: int = clampi(safe_cols - 4, 3, safe_cols - 2)
+	var spawn_gx: int = clampi(4, 1, maxi(1, door_gx - 2))
 
 	return {
 		"name": "Mening Zonam",
-		"player_spawn": [144, 384],
-		"exit_door": [848, 384],
+		"chapter": 1,
+		"player_spawn": [spawn_gx * GRID_SIZE + 16, floor_y],
+		"exit_door": [door_gx * GRID_SIZE + 16, floor_y],
 		"elements": default_elements
 	}

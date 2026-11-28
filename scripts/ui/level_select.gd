@@ -1,5 +1,7 @@
 extends Control
 
+const OfflineOverlayScript := preload("res://scripts/ui/offline_overlay.gd")
+
 # Wrong Way - Level Select (Campaign Map)
 # Advanced Multi-Chapter System using Custom Artwork from assets/images/maps-images:
 # - Chapter 1 (1-20): "1.jpg" (Limbo dark forest winding mountain road)
@@ -77,6 +79,8 @@ var empty_focus = preload("res://resources/themes/btn_focus_empty.tres")
 var current_chapter: int = 1
 var is_animating: bool = false
 var star_chip_icon: TextureRect
+var offline_overlay: Control = null
+var _pending_ad_unlock_lvl: int = 0
 
 var ch4_view: Control = null
 var ch5_view: Control = null
@@ -132,6 +136,51 @@ func _ready() -> void:
 		target_chapter = 1
 
 	switch_to_chapter(target_chapter, false)
+	_setup_offline_overlay()
+
+func _setup_offline_overlay() -> void:
+	if offline_overlay != null:
+		return
+	offline_overlay = OfflineOverlayScript.new()
+	offline_overlay.name = "OfflineOverlay"
+	offline_overlay.show_close_button = true
+	offline_overlay.z_index = 100
+	add_child(offline_overlay)
+	offline_overlay.retry_pressed.connect(_on_offline_retry_pressed)
+
+func _show_offline_overlay() -> void:
+	if offline_overlay == null:
+		_setup_offline_overlay()
+	if offline_overlay and offline_overlay.has_method("show_overlay"):
+		offline_overlay.show_overlay()
+
+func _on_offline_retry_pressed() -> void:
+	if _pending_ad_unlock_lvl > 0:
+		_request_ad_unlock_level(_pending_ad_unlock_lvl)
+
+func _request_ad_unlock_level(lvl: int) -> void:
+	_pending_ad_unlock_lvl = lvl
+	var adm = get_node_or_null("/root/AdManager")
+	if adm and adm.has_method("show_rewarded_ad"):
+		adm.show_rewarded_ad(
+			func():
+				_pending_ad_unlock_lvl = 0
+				SaveManager.unlock_level_via_ad(lvl)
+				_update_chapter_locks()
+				_create_nodes_for_chapter(1)
+				_create_nodes_for_chapter(2)
+				_create_nodes_for_chapter(3)
+				_update_top_bar_data()
+				_show_notice(
+					LocaleManager.t("lvl_unlocked_title"),
+					LocaleManager.t("lvl_unlocked_msg", [lvl])
+				),
+			false,
+			func():
+				_show_offline_overlay()
+		)
+	else:
+		_show_offline_overlay()
 
 func _exit_tree() -> void:
 	if LocaleManager and LocaleManager.language_changed.is_connected(_on_language_changed):
@@ -855,34 +904,7 @@ func _create_nodes_for_chapter(chapter: int) -> void:
 				
 				btn.pressed.connect(func():
 					SoundManager.play("click")
-					var adm = get_node_or_null("/root/AdManager")
-					if adm and adm.has_method("show_rewarded_ad"):
-						adm.show_rewarded_ad(
-							func():
-								SaveManager.unlock_level_via_ad(lvl)
-								_update_chapter_locks()
-								_create_nodes_for_chapter(1)
-								_create_nodes_for_chapter(2)
-								_create_nodes_for_chapter(3)
-								_update_top_bar_data()
-								_show_notice(
-									LocaleManager.t("lvl_unlocked_title"),
-									LocaleManager.t("lvl_unlocked_msg", [lvl])
-								),
-							false,
-							func():
-								_show_notice(
-									LocaleManager.t("ad_loading_title"),
-									LocaleManager.t("ad_loading_msg")
-								)
-						)
-					else:
-						SaveManager.unlock_level_via_ad(lvl)
-						_update_chapter_locks()
-						_create_nodes_for_chapter(1)
-						_create_nodes_for_chapter(2)
-						_create_nodes_for_chapter(3)
-						_update_top_bar_data()
+					_request_ad_unlock_level(lvl)
 				)
 			else:
 				style.bg_color = Color(0.04, 0.05, 0.08, 0.82)

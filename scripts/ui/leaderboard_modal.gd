@@ -483,13 +483,16 @@ func _sort_players(a: Dictionary, b: Dictionary) -> bool:
 	var b_deaths: int = b.get("deaths", 0)
 	return a_deaths < b_deaths
 
+func _get_leaderboard_query_url() -> String:
+	return Env.get_supabase_url() + "/rest/v1/profiles?select=id,player_tag,username,avatar_url,auth_provider,total_stars,highest_level,save_data&auth_provider=eq.google&order=total_stars.desc,highest_level.desc&limit=50"
+
 func _fetch_supabase_leaderboard() -> void:
 	if not _is_google_signed_in():
 		return
 	if is_fetching or not http_request:
 		return
 	is_fetching = true
-	var url := Env.get_supabase_url() + "/rest/v1/profiles?select=id,player_tag,username,avatar_url,total_stars,highest_level,save_data&order=total_stars.desc,highest_level.desc&limit=50"
+	var url := _get_leaderboard_query_url()
 	var headers := [
 		"apikey: " + Env.get_supabase_anon_key(),
 		"Authorization: Bearer " + Env.get_supabase_anon_key()
@@ -516,6 +519,8 @@ func _on_http_completed(result: int, response_code: int, _headers: PackedStringA
 			var av_keys := ["avatar_player", "avatar_ninja", "avatar_shadow", "avatar_robot", "avatar_pro"]
 			for row in parsed:
 				if row is Dictionary:
+					if row.has("auth_provider") and str(row.get("auth_provider", "")).strip_edges().to_lower() != "google":
+						continue
 					var p_id: String = str(row.get("id", ""))
 					var p_tag: String = str(row.get("player_tag", ""))
 					# O'z profilimizni lokal holatda pastda qo'shamiz
@@ -528,15 +533,19 @@ func _on_http_completed(result: int, response_code: int, _headers: PackedStringA
 						a_idx = 0
 					var u_name: String = str(row.get("username", "O'yinchi"))
 					var sd = row.get("save_data", {})
-					var stars_val: int = int(row.get("total_stars", 0))
+					var col_stars: int = int(row.get("total_stars", 0))
+					var sd_total_stars: int = 0
+					var sum_level_stars: int = 0
 					var total_time_sec: int = 0
 					var total_deaths: int = 0
 					if sd is Dictionary:
-						if stars_val == 0 and sd.has("total_stars"):
-							stars_val = int(sd.get("total_stars", 0))
+						sd_total_stars = int(sd.get("total_stars", 0))
 						var l_stars = sd.get("level_stars", {})
 						var l_times = sd.get("level_best_times", {})
 						var l_deaths = sd.get("level_best_deaths", {})
+						if l_stars is Dictionary:
+							for k in l_stars.keys():
+								sum_level_stars += clampi(int(l_stars[k]), 0, 3)
 						if l_times is Dictionary:
 							for k in l_times.keys():
 								var t_ms: float = float(l_times[k])
@@ -546,6 +555,7 @@ func _on_http_completed(result: int, response_code: int, _headers: PackedStringA
 							for k in l_deaths.keys():
 								if int(l_stars.get(str(k), 0)) > 0:
 									total_deaths += int(l_deaths[k])
+					var stars_val: int = maxi(col_stars, maxi(sd_total_stars, sum_level_stars))
 					remote_players.append({
 						"id": p_id,
 						"player_tag": p_tag,
@@ -637,7 +647,7 @@ func _refresh_list() -> void:
 			my_rank_label.add_theme_color_override("font_color", Color("#38bdf8"))
 			
 	if my_stats_label:
-		my_stats_label.text = "%d yulduz   •   %ds   •   %d o'lim" % [my_stars, my_time, my_deaths]
+		my_stats_label.text = LocaleManager.t("leaderboard_stats_fmt", [my_stars, my_time, my_deaths])
 
 func _set_ignore_mouse_recursive(node: Node) -> void:
 	if node is Control:
@@ -768,7 +778,7 @@ func _build_row(rank: int, data: Dictionary) -> Control:
 	var stars: int = data.get("stars", 0)
 	var time_sec: int = data.get("time_sec", 0)
 	var deaths: int = data.get("deaths", 0)
-	stats_lbl.text = "%d yulduz   •   %ds   •   %d o'lim" % [stars, time_sec, deaths]
+	stats_lbl.text = LocaleManager.t("leaderboard_stats_fmt", [stars, time_sec, deaths])
 	stats_lbl.add_theme_font_size_override("font_size", 12)
 	stats_lbl.add_theme_color_override("font_color", Color("#94a3b8") if not is_me else Color("#bae6fd"))
 	info_box.add_child(stats_lbl)

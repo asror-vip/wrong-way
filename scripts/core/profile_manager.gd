@@ -31,6 +31,7 @@ var http_google: HTTPRequest
 var http_update: HTTPRequest
 var http_cloud: HTTPRequest
 var _cloud_sync_pending: bool = false
+var _last_cloud_stars: int = 0
 
 var id_overlay: CanvasLayer
 var id_corner_lbl: Label
@@ -164,10 +165,21 @@ func _apply_profile_dict(data: Dictionary) -> void:
 		has_chosen_auth = true
 
 	# Bulutdan kelgan yutuqlarni FAQAT Google hisobi ulangan bo'lsa tiklaymiz (Mehmon lokal qoladi)
-	if auth_provider == "google" and not email.is_empty() and data.has("save_data") and data["save_data"] is Dictionary:
-		var save_sys = get_node_or_null("/root/SaveManager")
-		if save_sys and save_sys.has_method("merge_cloud_save"):
-			save_sys.merge_cloud_save(data["save_data"])
+	if auth_provider == "google" and not email.is_empty():
+		var cloud_stars: int = int(data.get("total_stars", 0))
+		if data.has("save_data") and data["save_data"] is Dictionary:
+			var sd: Dictionary = data["save_data"]
+			cloud_stars = maxi(cloud_stars, int(sd.get("total_stars", 0)))
+			var ls = sd.get("level_stars", {})
+			if ls is Dictionary:
+				var sum_s: int = 0
+				for k in ls.keys():
+					sum_s += clampi(int(ls[k]), 0, 3)
+				cloud_stars = maxi(cloud_stars, sum_s)
+			var save_sys = get_node_or_null("/root/SaveManager")
+			if save_sys and save_sys.has_method("merge_cloud_save"):
+				save_sys.merge_cloud_save(sd)
+		_last_cloud_stars = maxi(_last_cloud_stars, cloud_stars)
 	
 	_update_corner_id_text()
 	profile_loaded.emit(get_profile_dict())
@@ -244,6 +256,7 @@ func login_with_google(google_email: String, display_name: String = "") -> void:
 			save_sys.reset_progress()
 		player_id = ""
 		is_ready_online = false
+		_last_cloud_stars = 0
 
 	username = clean_name
 	email = clean_email
@@ -296,6 +309,7 @@ func _on_google_completed(_result: int, response_code: int, _headers: PackedStri
 
 func logout_to_guest() -> void:
 	_cloud_sync_pending = false
+	_last_cloud_stars = 0
 	if http_google and http_google.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		http_google.cancel_request()
 	if http_cloud and http_cloud.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
@@ -357,6 +371,13 @@ func sync_save_to_cloud() -> void:
 	var payload_dict: Dictionary = save_sys.get_save_payload()
 	var total_stars: int = save_sys.get_total_stars()
 	var highest_lvl: int = save_sys.get_highest_unlocked_level()
+	var l_stars_raw = payload_dict.get("level_stars", {})
+	var is_local_empty := total_stars == 0 and (not (l_stars_raw is Dictionary) or (l_stars_raw as Dictionary).is_empty())
+	if is_local_empty and _last_cloud_stars > 0:
+		print("ProfileManager: Bo'sh lokal saqlash bulutdagi yutuqlarni (%d yulduz) o'chirib yuborishining oldi olindi!" % _last_cloud_stars)
+		return
+	if total_stars > _last_cloud_stars:
+		_last_cloud_stars = total_stars
 	
 	var url: String = Env.get_supabase_url() + "/rest/v1/rpc/sync_cloud_save"
 	var anon_key: String = Env.get_supabase_anon_key()

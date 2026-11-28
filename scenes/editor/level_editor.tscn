@@ -1,7 +1,7 @@
-[gd_scene load_steps=13 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://scripts/editor/level_editor.gd" id="1_edt"]
-[ext_resource type="Texture2D" path="res://assets/images/home-img.png" id="2_bg_tex"]
+[ext_resource type="PackedScene" path="res://scenes/objects/atmospheric_backdrop.tscn" id="2_backdrop"]
 [ext_resource type="StyleBox" path="res://resources/themes/btn_normal.tres" id="2_norm"]
 [ext_resource type="StyleBox" path="res://resources/themes/btn_hover.tres" id="3_hov"]
 [ext_resource type="StyleBox" path="res://resources/themes/btn_pressed.tres" id="4_press"]
@@ -11,14 +11,14 @@
 [ext_resource type="StyleBox" path="res://resources/themes/btn_green_pressed.tres" id="8_gpress"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_bar"]
-bg_color = Color(0.06, 0.07, 0.10, 0.95)
+bg_color = Color(0.05, 0.06, 0.10, 0.78)
 border_width_bottom = 1
-border_color = Color(0.20, 0.25, 0.35, 0.6)
+border_color = Color(0.32, 0.40, 0.56, 0.35)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_palette"]
-bg_color = Color(0.06, 0.07, 0.10, 0.95)
+bg_color = Color(0.05, 0.06, 0.10, 0.80)
 border_width_top = 1
-border_color = Color(0.20, 0.25, 0.35, 0.6)
+border_color = Color(0.32, 0.40, 0.56, 0.35)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_toast"]
 bg_color = Color(0.09, 0.08, 0.13, 0.95)
@@ -69,21 +69,19 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_edt")
 
-[node name="Background" type="TextureRect" parent="."]
+[node name="AtmosphericBackdrop" parent="." instance=ExtResource("2_backdrop")]
 layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-texture = ExtResource("2_bg_tex")
-expand_mode = 1
-stretch_mode = 6
-modulate = Color(0.38, 0.42, 0.50, 1)
+show_particles = true
+is_ui_background = false
+blur_amount = 2.8
+
+[node name="PreviewWorld" type="Node2D" parent="."]
+process_mode = 4
 
 [node name="PlaytestWorld" type="Node2D" parent="."]
 
 [node name="Canvas" type="Control" parent="."]
+z_index = 15
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -92,6 +90,7 @@ grow_horizontal = 2
 grow_vertical = 2
 
 [node name="TopBar" type="Panel" parent="."]
+z_index = 25
 custom_minimum_size = Vector2(0, 52)
 layout_mode = 1
 anchors_preset = 10
@@ -107,7 +106,7 @@ anchor_top = 0.5
 anchor_bottom = 0.5
 offset_left = 12.0
 offset_top = -18.0
-offset_right = 210.0
+offset_right = 330.0
 offset_bottom = 18.0
 grow_vertical = 2
 theme_override_constants/separation = 8
@@ -115,6 +114,7 @@ theme_override_constants/separation = 8
 [node name="BackBtn" type="Button" parent="TopBar/LeftGroup"]
 custom_minimum_size = Vector2(76, 36)
 layout_mode = 2
+focus_mode = 0
 theme_override_colors/font_color = Color(0.9, 0.88, 0.92, 1)
 theme_override_font_sizes/font_size = 12
 theme_override_styles/normal = ExtResource("2_norm")
@@ -124,14 +124,27 @@ theme_override_styles/focus = ExtResource("5_focus")
 text = " Orqaga"
 
 [node name="SlotSelect" type="OptionButton" parent="TopBar/LeftGroup"]
-custom_minimum_size = Vector2(110, 36)
+custom_minimum_size = Vector2(104, 36)
 layout_mode = 2
+focus_mode = 0
 theme_override_font_sizes/font_size = 12
 theme_override_styles/normal = ExtResource("2_norm")
 theme_override_styles/hover = ExtResource("3_hov")
 theme_override_styles/pressed = ExtResource("4_press")
 theme_override_styles/focus = ExtResource("5_focus")
 fit_to_longest_item = false
+
+[node name="BiomeBtn" type="Button" parent="TopBar/LeftGroup"]
+custom_minimum_size = Vector2(82, 36)
+layout_mode = 2
+focus_mode = 0
+theme_override_colors/font_color = Color(0.92, 0.95, 1, 1)
+theme_override_font_sizes/font_size = 12
+theme_override_styles/normal = ExtResource("2_norm")
+theme_override_styles/hover = ExtResource("3_hov")
+theme_override_styles/pressed = ExtResource("4_press")
+theme_override_styles/focus = ExtResource("5_focus")
+text = "1-bob"
 
 [node name="TitleLabel" type="Label" parent="TopBar"]
 visible = false
@@ -160,7 +173,7 @@ anchor_left = 1.0
 anchor_top = 0.5
 anchor_right = 1.0
 anchor_bottom = 0.5
-offset_left = -280.0
+offset_left = -390.0
 offset_top = -18.0
 offset_right = -12.0
 offset_bottom = 18.0
@@ -169,9 +182,22 @@ grow_vertical = 2
 theme_override_constants/separation = 8
 alignment = 2
 
+[node name="GridBtn" type="Button" parent="TopBar/RightGroup"]
+custom_minimum_size = Vector2(76, 36)
+layout_mode = 2
+focus_mode = 0
+theme_override_colors/font_color = Color(0.78, 0.86, 0.96, 1)
+theme_override_font_sizes/font_size = 12
+theme_override_styles/normal = ExtResource("2_norm")
+theme_override_styles/hover = ExtResource("3_hov")
+theme_override_styles/pressed = ExtResource("4_press")
+theme_override_styles/focus = ExtResource("5_focus")
+text = "To'r: ON"
+
 [node name="SaveBtn" type="Button" parent="TopBar/RightGroup"]
 custom_minimum_size = Vector2(85, 36)
 layout_mode = 2
+focus_mode = 0
 theme_override_colors/font_color = Color(0.9, 0.88, 0.92, 1)
 theme_override_font_sizes/font_size = 12
 theme_override_styles/normal = ExtResource("2_norm")
@@ -183,6 +209,7 @@ text = " Saqlash"
 [node name="ClearBtn" type="Button" parent="TopBar/RightGroup"]
 custom_minimum_size = Vector2(80, 36)
 layout_mode = 2
+focus_mode = 0
 theme_override_colors/font_color = Color(0.95, 0.7, 0.7, 1)
 theme_override_font_sizes/font_size = 12
 theme_override_styles/normal = ExtResource("2_norm")
@@ -194,6 +221,7 @@ text = " Tozalash"
 [node name="TestBtn" type="Button" parent="TopBar/RightGroup"]
 custom_minimum_size = Vector2(85, 36)
 layout_mode = 2
+focus_mode = 0
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_font_sizes/font_size = 13
 theme_override_styles/normal = ExtResource("6_gnorm")
@@ -203,6 +231,7 @@ theme_override_styles/focus = ExtResource("5_focus")
 text = " SINOV"
 
 [node name="BottomPalette" type="Panel" parent="."]
+z_index = 25
 custom_minimum_size = Vector2(0, 80)
 layout_mode = 1
 anchors_preset = 12
@@ -236,6 +265,7 @@ theme_override_constants/separation = 8
 
 [node name="PlaytestUI" type="Control" parent="."]
 visible = false
+z_index = 25
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -343,6 +373,7 @@ action_mode = 0
 
 [node name="ToastLabel" type="Label" parent="."]
 visible = false
+z_index = 30
 layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
@@ -360,6 +391,8 @@ horizontal_alignment = 1
 vertical_alignment = 1
 
 [connection signal="pressed" from="TopBar/LeftGroup/BackBtn" to="." method="_on_back_pressed"]
+[connection signal="pressed" from="TopBar/LeftGroup/BiomeBtn" to="." method="_on_biome_pressed"]
+[connection signal="pressed" from="TopBar/RightGroup/GridBtn" to="." method="_on_grid_pressed"]
 [connection signal="pressed" from="TopBar/RightGroup/SaveBtn" to="." method="_on_save_pressed"]
 [connection signal="pressed" from="TopBar/RightGroup/ClearBtn" to="." method="_on_clear_pressed"]
 [connection signal="pressed" from="TopBar/RightGroup/TestBtn" to="." method="_on_test_pressed"]

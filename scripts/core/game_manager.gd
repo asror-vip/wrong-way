@@ -14,6 +14,7 @@ var level_start_time: float = 0.0
 var level_timer_ms: float = 0.0
 var is_level_running: bool = false
 var is_custom_editor_mode: bool = false
+var custom_editor_chapter_override: int = 0
 var is_duel_mode: bool = false
 var is_countdown_active: bool = false
 var duel_random_seed: int = 0
@@ -31,6 +32,8 @@ func get_chapter_for_level(lvl: int) -> int:
 	return 5
 
 func get_current_chapter() -> int:
+	if custom_editor_chapter_override > 0:
+		return clampi(custom_editor_chapter_override, 1, 5)
 	return get_chapter_for_level(current_level_id)
 
 func is_winter_theme() -> bool:
@@ -77,6 +80,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func start_game(level_id: int) -> void:
+	custom_editor_chapter_override = 0
 	is_duel_mode = false
 	is_countdown_active = false
 	get_tree().paused = false
@@ -100,6 +104,7 @@ func start_game(level_id: int) -> void:
 	# The gameplay.gd's _ready will call _load_level directly.
 
 func start_duel_game(level_id: int, random_seed_num: int = 0) -> void:
+	custom_editor_chapter_override = 0
 	is_duel_mode = true
 	is_countdown_active = true
 	duel_random_seed = random_seed_num
