@@ -106,8 +106,11 @@ func _ready() -> void:
 			GoogleAuthService.auth_succeeded.connect(_on_google_auth_succeeded)
 		if not GoogleAuthService.auth_failed.is_connected(_on_google_auth_failed):
 			GoogleAuthService.auth_failed.connect(_on_google_auth_failed)
-	if ProfileManager and not ProfileManager.profile_updated.is_connected(_on_profile_updated):
-		ProfileManager.profile_updated.connect(_on_profile_updated)
+	if ProfileManager:
+		if not ProfileManager.profile_updated.is_connected(_on_profile_updated):
+			ProfileManager.profile_updated.connect(_on_profile_updated)
+		if not ProfileManager.profile_loaded.is_connected(_on_profile_updated):
+			ProfileManager.profile_loaded.connect(_on_profile_updated)
 	_update_texts()
 
 func _exit_tree() -> void:
@@ -120,8 +123,11 @@ func _exit_tree() -> void:
 			GoogleAuthService.auth_succeeded.disconnect(_on_google_auth_succeeded)
 		if GoogleAuthService.auth_failed.is_connected(_on_google_auth_failed):
 			GoogleAuthService.auth_failed.disconnect(_on_google_auth_failed)
-	if ProfileManager and ProfileManager.profile_updated.is_connected(_on_profile_updated):
-		ProfileManager.profile_updated.disconnect(_on_profile_updated)
+	if ProfileManager:
+		if ProfileManager.profile_updated.is_connected(_on_profile_updated):
+			ProfileManager.profile_updated.disconnect(_on_profile_updated)
+		if ProfileManager.profile_loaded.is_connected(_on_profile_updated):
+			ProfileManager.profile_loaded.disconnect(_on_profile_updated)
 
 func _is_google_signed_in() -> bool:
 	return ProfileManager != null \
@@ -464,9 +470,14 @@ func _apply_btn_style(btn: Button, is_active: bool) -> void:
 		btn.add_theme_stylebox_override("pressed", style_glass_press)
 		btn.add_theme_color_override("font_color", Color(0.85, 0.88, 0.94))
 
+func _format_stats_text(stars: int, time_sec: int, deaths: int) -> String:
+	if stars > 0 and time_sec <= 0:
+		return LocaleManager.t("leaderboard_stars_only_fmt", [stars])
+	return LocaleManager.t("leaderboard_stats_fmt", [stars, time_sec, deaths])
+
 # Sort rule requested:
 # 1. Total Stars (DESC - most stars always ranks higher)
-# 2. Total Time in seconds (ASC - lowest time ranks higher)
+# 2. Total Time in seconds (ASC - lowest time ranks higher; legacy 0s rows with stars>0 sort last)
 # 3. Total Deaths (ASC - fewer deaths ranks higher)
 func _sort_players(a: Dictionary, b: Dictionary) -> bool:
 	var a_stars: int = a.get("stars", 0)
@@ -475,7 +486,11 @@ func _sort_players(a: Dictionary, b: Dictionary) -> bool:
 		return a_stars > b_stars
 		
 	var a_time: int = a.get("time_sec", 0)
+	if a_stars > 0 and a_time <= 0:
+		a_time = 9999999
 	var b_time: int = b.get("time_sec", 0)
+	if b_stars > 0 and b_time <= 0:
+		b_time = 9999999
 	if a_time != b_time:
 		return a_time < b_time
 		
@@ -484,7 +499,7 @@ func _sort_players(a: Dictionary, b: Dictionary) -> bool:
 	return a_deaths < b_deaths
 
 func _get_leaderboard_query_url() -> String:
-	return Env.get_supabase_url() + "/rest/v1/profiles?select=id,player_tag,username,avatar_url,auth_provider,total_stars,highest_level,save_data&auth_provider=eq.google&order=total_stars.desc,highest_level.desc&limit=50"
+	return Env.get_supabase_url() + "/rest/v1/profiles?select=id,player_tag,email,username,avatar_url,auth_provider,total_stars,highest_level,save_data&auth_provider=eq.google&order=total_stars.desc,highest_level.desc&limit=50"
 
 func _fetch_supabase_leaderboard() -> void:
 	if not _is_google_signed_in():
@@ -501,6 +516,13 @@ func _fetch_supabase_leaderboard() -> void:
 	if req_err != OK:
 		is_fetching = false
 		_show_offline_overlay()
+
+func _is_self_row(p_id: String, p_tag: String, p_email: String) -> bool:
+	var my_email: String = ProfileManager.email.strip_edges().to_lower()
+	var clean_email: String = p_email.strip_edges().to_lower()
+	return (not ProfileManager.player_id.is_empty() and p_id == ProfileManager.player_id) \
+		or (not ProfileManager.player_tag.is_empty() and p_tag == ProfileManager.player_tag) \
+		or (not my_email.is_empty() and not clean_email.is_empty() and clean_email == my_email)
 
 func _on_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	is_fetching = false
@@ -523,9 +545,9 @@ func _on_http_completed(result: int, response_code: int, _headers: PackedStringA
 						continue
 					var p_id: String = str(row.get("id", ""))
 					var p_tag: String = str(row.get("player_tag", ""))
-					# O'z profilimizni lokal holatda pastda qo'shamiz
-					if (not ProfileManager.player_id.is_empty() and p_id == ProfileManager.player_id) \
-							or (not ProfileManager.player_tag.is_empty() and p_tag == ProfileManager.player_tag):
+					var p_email: String = str(row.get("email", "")).strip_edges().to_lower()
+					# O'z profilimizni lokal holatda pastda qo'shamiz (id, tag yoki email bo'yicha dublikatsiz)
+					if _is_self_row(p_id, p_tag, p_email):
 						continue
 					var av_str: String = str(row.get("avatar_url", "av_1"))
 					var a_idx: int = (av_str.trim_prefix("av_").to_int() - 1) if av_str.begins_with("av_") else 0
@@ -559,6 +581,7 @@ func _on_http_completed(result: int, response_code: int, _headers: PackedStringA
 					remote_players.append({
 						"id": p_id,
 						"player_tag": p_tag,
+						"email": p_email,
 						"name": u_name,
 						"avatar": av_keys[a_idx],
 						"stars": stars_val,
@@ -609,12 +632,17 @@ func _refresh_list() -> void:
 	var raw_list: Array = []
 	var friends_count: int = 0
 	if current_tab == TabMode.GLOBAL:
-		raw_list = remote_players.duplicate(true)
+		for p in remote_players:
+			if _is_self_row(str(p.get("id", "")), str(p.get("player_tag", "")), str(p.get("email", ""))):
+				continue
+			raw_list.append(p)
 	else:
 		# Do'stlar ro'yxati
 		for p in remote_players:
 			var p_tag := str(p.get("player_tag", ""))
 			var p_id := str(p.get("id", ""))
+			if _is_self_row(p_id, p_tag, str(p.get("email", ""))):
+				continue
 			if ProfileManager.is_friend(p_tag) or ProfileManager.is_friend(p_id):
 				raw_list.append(p)
 				friends_count += 1
@@ -647,7 +675,7 @@ func _refresh_list() -> void:
 			my_rank_label.add_theme_color_override("font_color", Color("#38bdf8"))
 			
 	if my_stats_label:
-		my_stats_label.text = LocaleManager.t("leaderboard_stats_fmt", [my_stars, my_time, my_deaths])
+		my_stats_label.text = _format_stats_text(my_stars, my_time, my_deaths)
 
 func _set_ignore_mouse_recursive(node: Node) -> void:
 	if node is Control:
@@ -778,7 +806,7 @@ func _build_row(rank: int, data: Dictionary) -> Control:
 	var stars: int = data.get("stars", 0)
 	var time_sec: int = data.get("time_sec", 0)
 	var deaths: int = data.get("deaths", 0)
-	stats_lbl.text = LocaleManager.t("leaderboard_stats_fmt", [stars, time_sec, deaths])
+	stats_lbl.text = _format_stats_text(stars, time_sec, deaths)
 	stats_lbl.add_theme_font_size_override("font_size", 12)
 	stats_lbl.add_theme_color_override("font_color", Color("#94a3b8") if not is_me else Color("#bae6fd"))
 	info_box.add_child(stats_lbl)

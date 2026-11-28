@@ -28,10 +28,13 @@ var saved_friends: Array = []
 
 var http_guest: HTTPRequest
 var http_google: HTTPRequest
+var http_google_fallback: HTTPRequest
 var http_update: HTTPRequest
 var http_cloud: HTTPRequest
 var _cloud_sync_pending: bool = false
 var _last_cloud_stars: int = 0
+var _pending_google_rpc_profile: Dictionary = {}
+var _pending_google_rpc_error: String = ""
 
 var id_overlay: CanvasLayer
 var id_corner_lbl: Label
@@ -48,6 +51,12 @@ func _ready() -> void:
 	http_google.timeout = 6.0
 	add_child(http_google)
 	http_google.request_completed.connect(_on_google_completed)
+
+	http_google_fallback = HTTPRequest.new()
+	http_google_fallback.name = "ProfileGoogleFallbackHTTP"
+	http_google_fallback.timeout = 6.0
+	add_child(http_google_fallback)
+	http_google_fallback.request_completed.connect(_on_google_fallback_completed)
 	
 	http_update = HTTPRequest.new()
 	http_update.name = "ProfileUpdateHTTP"
@@ -271,6 +280,10 @@ func login_with_google(google_email: String, display_name: String = "") -> void:
 	
 	if http_google.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		http_google.cancel_request()
+	if http_google_fallback and http_google_fallback.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		http_google_fallback.cancel_request()
+	_pending_google_rpc_profile.clear()
+	_pending_google_rpc_error = ""
 
 	var url: String = Env.get_supabase_url() + "/rest/v1/rpc/login_or_link_google"
 	var anon_key: String = Env.get_supabase_anon_key()
@@ -285,7 +298,55 @@ func login_with_google(google_email: String, display_name: String = "") -> void:
 		"p_username": clean_name,
 		"p_avatar_url": "av_" + str(avatar_index)
 	})
-	http_google.request(url, headers, HTTPClient.METHOD_POST, payload)
+	var err := http_google.request(url, headers, HTTPClient.METHOD_POST, payload)
+	if err != OK:
+		_pending_google_rpc_error = "Google kirish so'rovini yuborib bo'lmadi"
+		_fetch_google_profile_by_email(clean_email)
+
+func _has_non_empty_save_data(row: Dictionary) -> bool:
+	if not row.has("save_data"):
+		return false
+	var sd = row["save_data"]
+	return sd is Dictionary and not (sd as Dictionary).is_empty()
+
+func _finish_google_profile_apply(row: Dictionary) -> void:
+	has_chosen_auth = true
+	_apply_profile_dict(row)
+	_save_local_cache(get_profile_dict())
+	is_ready_online = true
+	print("ProfileManager: Google hisobi muvaffaqiyatli ulandi! Name: ", username, " Email: ", email, " Tag: ", player_tag)
+	sync_save_to_cloud()
+	profile_updated.emit(get_profile_dict())
+	google_login_finished.emit(true, "")
+
+func _get_google_fallback_query_url(clean_email: String) -> String:
+	return Env.get_supabase_url() + "/rest/v1/profiles?email=eq." + clean_email.uri_encode() + "&select=*"
+
+func _fetch_google_profile_by_email(clean_email: String) -> void:
+	if not http_google_fallback or clean_email.is_empty():
+		if not _pending_google_rpc_profile.is_empty():
+			var rpc_row := _pending_google_rpc_profile.duplicate(true)
+			_pending_google_rpc_profile.clear()
+			_finish_google_profile_apply(rpc_row)
+		else:
+			google_login_finished.emit(false, _pending_google_rpc_error if not _pending_google_rpc_error.is_empty() else "Serverga ulanishda xatolik")
+		return
+	if http_google_fallback.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		http_google_fallback.cancel_request()
+	var url := _get_google_fallback_query_url(clean_email)
+	var anon_key: String = Env.get_supabase_anon_key()
+	var headers := [
+		"apikey: " + anon_key,
+		"Authorization: Bearer " + anon_key
+	]
+	var err := http_google_fallback.request(url, headers, HTTPClient.METHOD_GET)
+	if err != OK:
+		if not _pending_google_rpc_profile.is_empty():
+			var rpc_row := _pending_google_rpc_profile.duplicate(true)
+			_pending_google_rpc_profile.clear()
+			_finish_google_profile_apply(rpc_row)
+		else:
+			google_login_finished.emit(false, _pending_google_rpc_error if not _pending_google_rpc_error.is_empty() else "Serverga ulanishda xatolik")
 
 func _on_google_completed(_result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	var txt := body.get_string_from_utf8()
@@ -293,25 +354,64 @@ func _on_google_completed(_result: int, response_code: int, _headers: PackedStri
 	if response_code == 200:
 		var parsed = JSON.parse_string(txt)
 		if parsed is Dictionary and parsed.has("id"):
-			has_chosen_auth = true
-			_apply_profile_dict(parsed)
-			_save_local_cache(get_profile_dict())
-			is_ready_online = true
-			print("ProfileManager: Google hisobi muvaffaqiyatli ulandi! Name: ", username, " Email: ", email, " Tag: ", player_tag)
-			sync_save_to_cloud()
-			
-			profile_updated.emit(get_profile_dict())
-			google_login_finished.emit(true, "")
+			if _has_non_empty_save_data(parsed):
+				_pending_google_rpc_profile.clear()
+				_finish_google_profile_apply(parsed)
+				return
+			# RPC returned a row missing save_data -> fallback GET by email to ensure full cloud profile is merged
+			_pending_google_rpc_profile = parsed
+			_pending_google_rpc_error = ""
+			_fetch_google_profile_by_email(email)
 			return
 			
-	print("ProfileManager: Google xatolik: ", txt)
-	google_login_finished.emit(false, "Serverga ulanishda xatolik (HTTP %d)" % response_code)
+	print("ProfileManager: Google RPC xatolik, email orqali fallback so'rov yuborilmoqda: ", txt)
+	_pending_google_rpc_profile.clear()
+	_pending_google_rpc_error = "Serverga ulanishda xatolik (HTTP %d)" % response_code
+	if not email.is_empty():
+		_fetch_google_profile_by_email(email)
+	else:
+		google_login_finished.emit(false, _pending_google_rpc_error)
+
+func _on_google_fallback_completed(_result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if response_code == 200:
+		var txt := body.get_string_from_utf8()
+		var parsed = JSON.parse_string(txt)
+		if parsed is Array and not parsed.is_empty():
+			var best_row: Dictionary = {}
+			var best_stars: int = -1
+			for item in parsed:
+				if item is Dictionary and item.has("id"):
+					var s: int = int(item.get("total_stars", 0))
+					var has_sd := _has_non_empty_save_data(item)
+					var score: int = s * 2 + (1 if has_sd else 0)
+					if best_row.is_empty() or score > best_stars:
+						best_stars = score
+						best_row = item
+			if not best_row.is_empty():
+				_pending_google_rpc_profile.clear()
+				_pending_google_rpc_error = ""
+				_finish_google_profile_apply(best_row)
+				return
+
+	if not _pending_google_rpc_profile.is_empty():
+		var rpc_row := _pending_google_rpc_profile.duplicate(true)
+		_pending_google_rpc_profile.clear()
+		_finish_google_profile_apply(rpc_row)
+		return
+
+	var err_msg := _pending_google_rpc_error if not _pending_google_rpc_error.is_empty() else ("Serverga ulanishda xatolik (HTTP %d)" % response_code)
+	_pending_google_rpc_error = ""
+	google_login_finished.emit(false, err_msg)
 
 func logout_to_guest() -> void:
 	_cloud_sync_pending = false
 	_last_cloud_stars = 0
+	_pending_google_rpc_profile.clear()
+	_pending_google_rpc_error = ""
 	if http_google and http_google.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		http_google.cancel_request()
+	if http_google_fallback and http_google_fallback.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		http_google_fallback.cancel_request()
 	if http_cloud and http_cloud.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		http_cloud.cancel_request()
 

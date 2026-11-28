@@ -50,6 +50,7 @@ func _run_all() -> void:
 
 	await _test_editor_layout_and_palette()
 	await _test_multi_cell_bounds_and_reload_slot()
+	await _test_physics_trap_placement_rules_and_orphan_cleanup()
 	await _test_platform_merge_and_wall_flags()
 	await _test_trap_spawning_and_spring_physics()
 	await _test_playtest_lifecycle_ad_guard_and_touch_controls()
@@ -171,24 +172,29 @@ func _test_multi_cell_bounds_and_reload_slot() -> void:
 	ed._on_slot_selected(reload_idx)
 	_expect(not ed.is_save_mode, "Reload (ID 99) on saved slot keeps is_save_mode == false")
 
-	# Multi-cell placement bounds
+	# Multi-cell placement bounds (with valid solid platform support under floor-dependent tools)
 	var cols: int = ed._get_cols()
+	var min_r: int = ed._get_min_row()
+	var floor_r: int = ed._get_default_floor_row()
+	# Add supporting platforms at row 4 (gx=1) so door/fake_door at (1, 3) have floor support
+	ed.cell_map["1_4"] = {"type": "platform", "gx": 1, "gy": 4, "x": 32, "y": 4 * 32}
+
 	ed.current_tool = "door"
 	ed.last_placed_cell = Vector2i(-1, -1)
-	ed._apply_tool_at_pos(Vector2(4, 2 * 32 + 4)) # gx=0, gy=2 -> clamped to gx=1, gy=3
+	ed._apply_tool_at_pos(Vector2(4, 2 * 32 + 4)) # gx=0, gy=2 -> clamped to gx=1, gy=3 (standing on 1_4)
 	_expect(ed.exit_door_pos.x == float(1 * 32 + 16), "Exit door gx=0 clamped to gx=1 (x=%.0f)" % ed.exit_door_pos.x)
 	_expect(ed.exit_door_pos.y == float(3 * 32 + 32), "Exit door gy=2 clamped to gy>=3 (y=%.0f)" % ed.exit_door_pos.y)
 
 	ed.last_placed_cell = Vector2i(-1, -1)
-	ed._apply_tool_at_pos(Vector2(float((cols - 1) * 32 + 4), 10 * 32 + 4)) # gx=cols-1 -> clamped to cols-2
+	ed._apply_tool_at_pos(Vector2(float((cols - 1) * 32 + 4), float((floor_r - 1) * 32 + 4))) # gx=cols-1 -> clamped to cols-2 on default floor
 	_expect(ed.exit_door_pos.x == float((cols - 2) * 32 + 16), "Exit door gx=cols-1 clamped to cols-2")
 
 	ed.current_tool = "player"
 	ed.last_placed_cell = Vector2i(-1, -1)
-	ed._apply_tool_at_pos(Vector2(4, 10 * 32 + 4)) # gx=0 -> clamped to 1
+	ed._apply_tool_at_pos(Vector2(4, float((floor_r - 1) * 32 + 4))) # gx=0 -> clamped to 1 on default floor
 	_expect(ed.player_spawn.x == float(1 * 32 + 16), "Player spawn gx=0 clamped to gx=1")
 	ed.last_placed_cell = Vector2i(-1, -1)
-	ed._apply_tool_at_pos(Vector2(float((cols - 1) * 32 + 4), 10 * 32 + 4)) # gx=cols-1 -> clamped to cols-2
+	ed._apply_tool_at_pos(Vector2(float((cols - 1) * 32 + 4), float((floor_r - 1) * 32 + 4))) # gx=cols-1 -> clamped to cols-2
 	_expect(ed.player_spawn.x == float((cols - 2) * 32 + 16), "Player spawn gx=cols-1 clamped to cols-2")
 
 	ed.current_tool = "fake_door"
@@ -199,13 +205,13 @@ func _test_multi_cell_bounds_and_reload_slot() -> void:
 	ed.current_tool = "crusher"
 	ed.last_placed_cell = Vector2i(-1, -1)
 	ed._apply_tool_at_pos(Vector2(float((cols - 1) * 32 + 4), float(ed.MAX_ROW * 32 + 4)))
-	var expected_crusher_key := "%d_%d" % [cols - 3, ed.MAX_ROW - 1]
-	_expect(ed.cell_map.has(expected_crusher_key), "Crusher at bottom-right corner clamped to %s" % expected_crusher_key)
+	var expected_crusher_key := "%d_%d" % [cols - 3, min_r]
+	_expect(ed.cell_map.has(expected_crusher_key), "Crusher at bottom-right corner snaps to ceiling %s" % expected_crusher_key)
 
 	# Multi-cell erase: tapping non-anchor cells of crusher (2x2) and fake_door (1x2) removes them cleanly
 	ed.current_tool = "erase"
 	ed.last_placed_cell = Vector2i(-1, -1)
-	ed._apply_tool_at_pos(Vector2(float((cols - 2) * 32 + 4), float(ed.MAX_ROW * 32 + 4))) # bottom-right cell of 2x2 crusher
+	ed._apply_tool_at_pos(Vector2(float((cols - 2) * 32 + 4), float((min_r + 1) * 32 + 4))) # bottom-right cell of 2x2 ceiling crusher
 	_expect(not ed.cell_map.has(expected_crusher_key), "Eraser on bottom-right cell of 2x2 crusher removes crusher anchor %s" % expected_crusher_key)
 	ed.last_placed_cell = Vector2i(-1, -1)
 	ed._apply_tool_at_pos(Vector2(float(1 * 32 + 4), float(2 * 32 + 4))) # top cell (1,2) of 1x2 fake_door anchored at (1,3)
@@ -214,6 +220,121 @@ func _test_multi_cell_bounds_and_reload_slot() -> void:
 	# CustomLevelManager bounds check on load & save
 	_expect(not clm.save_custom_level(0, {}) and not clm.save_custom_level(99, {}), "CustomLevelManager.save_custom_level rejects out-of-range slots")
 	_expect(clm.load_custom_level(0).has("elements") and clm.load_custom_level(99).has("elements"), "CustomLevelManager.load_custom_level safely falls back for out-of-range slots")
+
+	ed.queue_free()
+	await process_frame
+
+func _test_physics_trap_placement_rules_and_orphan_cleanup() -> void:
+	var ed := _instantiate_editor()
+	await process_frame
+
+	var min_r: int = ed._get_min_row()
+	var floor_r: int = ed._get_default_floor_row()
+	ed.cell_map.clear()
+	for gx in range(1, ed._get_cols() - 1):
+		ed.cell_map["%d_%d" % [gx, floor_r]] = {"type": "platform", "gx": gx, "gy": floor_r, "x": gx * 32, "y": floor_r * 32}
+	# Add an elevated mid-air platform at (10, 6)
+	ed.cell_map["10_6"] = {"type": "platform", "gx": 10, "gy": 6, "x": 10 * 32, "y": 6 * 32}
+	ed.player_spawn = Vector2(3 * 32 + 16, floor_r * 32)
+	ed.exit_door_pos = Vector2(20 * 32 + 16, floor_r * 32)
+
+	# 1. pop_up_spikes: invalid mid-air, valid on top of platform, auto-snaps when tapping floor platform directly
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(5, 7), "pop_up_spikes"), "pop_up_spikes rejects mid-air cell (5,7)")
+	ed.current_tool = "pop_up_spikes"
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(5 * 32 + 8, 7 * 32 + 8))
+	_expect(not ed.cell_map.has("5_7"), "pop_up_spikes tap in mid-air does not place")
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(6 * 32 + 8, floor_r * 32 + 8)) # tap directly ON floor platform (6, floor_r)
+	_expect(
+		ed.cell_map.has("6_%d" % (floor_r - 1)) and str(ed.cell_map["6_%d" % (floor_r - 1)].get("type", "")) == "pop_up_spikes"
+		and str(ed.cell_map["6_%d" % floor_r].get("type", "")) == "platform",
+		"pop_up_spikes tapping floor platform auto-snaps onto (6, floor_r-1) without overwriting floor"
+	)
+
+	# 2. spikes & spring: only valid directly on top of solid platform
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(7, 7), "spikes"), "spikes rejects mid-air cell")
+	_expect(ed._is_cell_valid_for_tool(Vector2i(7, floor_r - 1), "spikes"), "spikes accepts cell directly on solid floor")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(7, 7), "spring"), "spring rejects mid-air cell")
+	_expect(ed._is_cell_valid_for_tool(Vector2i(7, floor_r - 1), "spring"), "spring accepts cell directly on solid floor")
+
+	# 3. fake_door, door, player: only valid standing on solid platform (and door/fake_door need clear cell above)
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(8, 7), "player"), "player rejects mid-air cell")
+	_expect(ed._is_cell_valid_for_tool(Vector2i(8, floor_r - 1), "player"), "player accepts cell on solid floor")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(8, 7), "door"), "door rejects mid-air cell")
+	_expect(ed._is_cell_valid_for_tool(Vector2i(8, floor_r - 1), "door"), "door accepts cell on solid floor with clear headroom")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(8, 7), "fake_door"), "fake_door rejects mid-air cell")
+	# Place ceiling blocker at (10, 4) -> fake_door/door at (10, 5) has platform below (10, 6) but blocked above at (10, 4)
+	ed.cell_map["10_4"] = {"type": "platform", "gx": 10, "gy": 4, "x": 10 * 32, "y": 4 * 32}
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(10, 5), "fake_door"), "fake_door rejects cell when (gx, gy-1) is blocked by platform")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(10, 5), "door"), "door rejects cell when (gx, gy-1) is blocked by platform")
+
+	# 4. crusher: only valid attached to ceiling (gy == min_r), snaps to ceiling on tap
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(12, min_r + 3), "crusher"), "crusher rejects mid-air row")
+	_expect(ed._is_cell_valid_for_tool(Vector2i(12, min_r), "crusher"), "crusher accepts ceiling row")
+	ed.current_tool = "crusher"
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(12 * 32 + 8, (min_r + 5) * 32 + 8))
+	_expect(ed.cell_map.has("12_%d" % min_r) and not ed.cell_map.has("12_%d" % (min_r + 5)), "crusher auto-snaps to ceiling row when placed")
+
+	# 5. falling (stalactite): valid on ceiling OR directly under solid platform, invalid mid-air
+	_expect(ed._is_cell_valid_for_tool(Vector2i(15, min_r), "falling"), "falling accepts ceiling row")
+	_expect(ed._is_cell_valid_for_tool(Vector2i(10, 7), "falling"), "falling accepts cell directly underneath solid platform (10,6)")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(15, 7), "falling"), "falling rejects floating mid-air cell")
+
+	# 6. saw & circular_saw: valid in interior air, invalid on solid platform
+	_expect(ed._is_cell_valid_for_tool(Vector2i(15, 8), "saw"), "saw accepts interior air")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(10, 6), "saw"), "saw rejects solid platform overlap")
+	_expect(ed._is_cell_valid_for_tool(Vector2i(16, 8), "circular_saw"), "circular_saw accepts interior air")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(10, 6), "circular_saw"), "circular_saw rejects solid platform overlap")
+
+	# 7. Erase platform cleans up orphaned traps above & falling spike below, and protects player/door support
+	ed.cell_map["10_5"] = {"type": "spikes", "gx": 10, "gy": 5, "x": 10 * 32, "y": 5 * 32}
+	ed.cell_map["10_7"] = {"type": "falling", "gx": 10, "gy": 7, "x": 10 * 32, "y": 7 * 32}
+	ed.current_tool = "erase"
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(10 * 32 + 8, 6 * 32 + 8))
+	_expect(not ed.cell_map.has("10_6") and not ed.cell_map.has("10_5") and not ed.cell_map.has("10_7"), "Erasing platform (10,6) automatically cleans up orphaned spikes (10,5) and falling spike (10,7)")
+
+	# Protected support platforms under player_spawn (3, floor_r) and exit_door_pos (20, floor_r) cannot be erased
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(3, floor_r), "erase"), "Erase marks platform under player_spawn as invalid/protected")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(20, floor_r), "erase"), "Erase marks platform under exit_door_pos as invalid/protected")
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(3 * 32 + 8, floor_r * 32 + 8))
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(20 * 32 + 8, floor_r * 32 + 8))
+	_expect(ed.cell_map.has("3_%d" % floor_r) and ed.cell_map.has("20_%d" % floor_r), "Protected support platforms under player_spawn and exit_door_pos cannot be erased")
+
+	# 8. trap_floor & platform cannot overwrite protected support platforms, player/door cells, or leave orphaned traps/overlapping crushers
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(3, floor_r), "trap_floor"), "trap_floor rejects protected platform under player_spawn")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(20, floor_r), "trap_floor"), "trap_floor rejects protected platform under exit_door_pos")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(3, floor_r - 1), "platform"), "platform rejects player_spawn occupied cell")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(20, floor_r - 1), "platform"), "platform rejects exit_door bottom cell")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(20, floor_r - 2), "platform"), "platform rejects exit_door top headroom cell")
+	_expect(not ed._is_cell_valid_for_tool(Vector2i(3, floor_r - 1), "trap_floor"), "trap_floor rejects player_spawn occupied cell")
+
+	# Replacing a normal platform with trap_floor cleans up orphaned traps above & falling spike below
+	ed.cell_map["11_6"] = {"type": "platform", "gx": 11, "gy": 6, "x": 11 * 32, "y": 6 * 32}
+	ed.cell_map["11_5"] = {"type": "spikes", "gx": 11, "gy": 5, "x": 11 * 32, "y": 5 * 32}
+	ed.cell_map["11_7"] = {"type": "falling", "gx": 11, "gy": 7, "x": 11 * 32, "y": 7 * 32}
+	ed.current_tool = "trap_floor"
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(11 * 32 + 8, 6 * 32 + 8))
+	_expect(
+		str(ed.cell_map.get("11_6", {}).get("type", "")) == "trap_floor"
+		and not ed.cell_map.has("11_5") and not ed.cell_map.has("11_7"),
+		"Replacing platform (11,6) with trap_floor cleans up orphaned spikes (11,5) and falling spike (11,7)"
+	)
+
+	# Placing platform onto secondary cell of 2x2 crusher removes overlapped crusher anchor cleanly
+	_expect(ed.cell_map.has("12_%d" % min_r), "Crusher anchor exists at (12, min_r) before overlap test")
+	ed.current_tool = "platform"
+	ed.last_placed_cell = Vector2i(-1, -1)
+	ed._apply_tool_at_pos(Vector2(13 * 32 + 8, (min_r + 1) * 32 + 8))
+	_expect(
+		not ed.cell_map.has("12_%d" % min_r) and str(ed.cell_map.get("13_%d" % (min_r + 1), {}).get("type", "")) == "platform",
+		"Placing platform on crusher secondary cell cleans up overlapped crusher anchor"
+	)
 
 	ed.queue_free()
 	await process_frame
@@ -291,6 +412,7 @@ func _test_trap_spawning_and_spring_physics() -> void:
 	ed.cell_map["8_11"] = {"type": "pop_up_spikes", "gx": 8, "gy": 11, "x": 8 * 32, "y": 11 * 32}
 	ed.cell_map["12_3"] = {"type": "falling", "gx": 12, "gy": 3, "x": 12 * 32, "y": 3 * 32, "trigger_distance": 360.0}
 	ed.cell_map["21_12"] = {"type": "trap_floor", "gx": 21, "gy": 12, "x": 21 * 32, "y": 12 * 32}
+	ed.cell_map["21_8"] = {"type": "trap_floor", "gx": 21, "gy": 8, "x": 21 * 32, "y": 8 * 32}
 
 	# Spawn player right next to/on spring at (6, 11) -> feet at (6*32+16, 12*32 = 384)
 	ed.player_spawn = Vector2(6 * 32 + 16, 12 * 32)
@@ -308,6 +430,7 @@ func _test_trap_spawning_and_spring_physics() -> void:
 	var popup_node: PopUpSpikesTrap = null
 	var falling_node: FallingSpikeTrap = null
 	var trap_floor_node: TrapFloor = null
+	var elevated_trap_floor_node: TrapFloor = null
 	var player_node: PlayerController = null
 
 	for c in ed.playtest_world.get_children():
@@ -321,7 +444,11 @@ func _test_trap_spawning_and_spring_physics() -> void:
 		elif c is CircularSawTrap: csaw_node = c
 		elif c is PopUpSpikesTrap: popup_node = c
 		elif c is FallingSpikeTrap: falling_node = c
-		elif c is TrapFloor: trap_floor_node = c
+		elif c is TrapFloor:
+			if is_equal_approx(c.position.y, 12.0 * 32.0):
+				trap_floor_node = c
+			else:
+				elevated_trap_floor_node = c
 		elif c is PlayerController: player_node = c
 
 	_expect(spring_node != null and spring_node.position == Vector2(6 * 32, 12 * 32), "Spring spawns anchored at y + GRID_SIZE (pos=%s)" % str(spring_node.position if spring_node else Vector2.ZERO))
@@ -336,7 +463,18 @@ func _test_trap_spawning_and_spring_physics() -> void:
 	_expect(csaw_node != null and is_equal_approx(csaw_node.saw_radius, 22.0), "CircularSawTrap receives saw_radius properly")
 	_expect(popup_node != null and is_equal_approx(popup_node.max_spike_height, 32.0) and is_equal_approx(popup_node.position.y, 12.0 * 32.0), "PopUpSpikesTrap receives max_spike_height=32 and floor-aligned y")
 	_expect(falling_node != null and is_equal_approx(falling_node.trigger_distance, 360.0), "FallingSpikeTrap receives trigger_distance properly")
-	_expect(trap_floor_node != null and not trap_floor_node.auto_extend_to_bottom and trap_floor_node.platform_size == Vector2(32, 32), "TrapFloor on lower row stays 32x32 without pillar stretching (size=%s)" % str(trap_floor_node.platform_size if trap_floor_node else Vector2.ZERO))
+	_expect(
+		trap_floor_node != null
+		and trap_floor_node.auto_extend_to_bottom
+		and trap_floor_node.position.y + trap_floor_node.platform_size.y >= ed._get_canvas_height(),
+		"TrapFloor on base floor row extends seamlessly to canvas bottom with zero gap (end_y=%.1f)" % ((trap_floor_node.position.y + trap_floor_node.platform_size.y) if trap_floor_node else -1.0)
+	)
+	_expect(
+		elevated_trap_floor_node != null
+		and not elevated_trap_floor_node.auto_extend_to_bottom
+		and elevated_trap_floor_node.platform_size == Vector2(32, 32),
+		"Elevated mid-air TrapFloor stays 32x32 without pillar stretching (size=%s)" % str(elevated_trap_floor_node.platform_size if elevated_trap_floor_node else Vector2.ZERO)
+	)
 
 	# Verify trap reset fires cleanly on GameManager.player_respawned
 	if trap_floor_node:
@@ -583,14 +721,14 @@ func _test_v130_wysiwyg_biomes_and_dynamic_viewport() -> void:
 	ed._on_test_pressed()
 	await process_frame
 	var ceil_ultra := ed.playtest_world.get_node_or_null("Ceiling") as SolidPlatform
-	_expect(ceil_ultra != null and is_equal_approx(ceil_ultra.platform_size.x, 1200.0), "Ultrawide playtest Ceiling spans full 1200px width")
+	_expect(ceil_ultra != null and ceil_ultra.platform_size.x >= 1200.0, "Ultrawide playtest Ceiling spans full 1200px+ width")
 	var rw_ultra := ed.playtest_world.get_node_or_null("RightWall") as SolidPlatform
 	var expected_rw_x := float((ed._get_cols() - 1) * ed.GRID_SIZE)
 	_expect(
 		rw_ultra != null
 		and is_equal_approx(rw_ultra.position.x, expected_rw_x)
-		and is_equal_approx(rw_ultra.position.x + rw_ultra.platform_size.x, 1200.0),
-		"Ultrawide 1200x540 RightWall sits flush with rightmost floor tile with 0px gap (x=%.1f, end=%.1f)" % [rw_ultra.position.x if rw_ultra else -1.0, (rw_ultra.position.x + rw_ultra.platform_size.x) if rw_ultra else -1.0]
+		and rw_ultra.position.x + rw_ultra.platform_size.x >= 1200.0,
+		"Ultrawide 1200x540 RightWall sits flush with rightmost floor tile and extends past cw with 0px gap (x=%.1f, end=%.1f)" % [rw_ultra.position.x if rw_ultra else -1.0, (rw_ultra.position.x + rw_ultra.platform_size.x) if rw_ultra else -1.0]
 	)
 	_expect(ed.preview_world.get_child_count() == 0 and not ed.preview_world.visible, "Entering TEST clears & hides PreviewWorld cleanly")
 	ed._on_stop_test_pressed()

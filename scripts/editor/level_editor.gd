@@ -164,6 +164,7 @@ func _ready() -> void:
 	_update_all_texts()
 	_load_slot(current_slot)
 	call_deferred("_apply_top_bar_layout")
+	call_deferred("_on_viewport_size_changed")
 	
 	canvas.draw.connect(_on_canvas_draw)
 	canvas.gui_input.connect(_on_canvas_gui_input)
@@ -647,6 +648,39 @@ func _snap_to_cell(pos: Vector2) -> Vector2i:
 	var gy: int = clampi(int(pos.y / float(GRID_SIZE)), min_r, max_r)
 	return Vector2i(gx, gy)
 
+func _get_cell_type(gx: int, gy: int) -> String:
+	var k := "%d_%d" % [gx, gy]
+	if cell_map.has(k):
+		return str(cell_map[k].get("type", ""))
+	return ""
+
+func _is_solid_platform(gx: int, gy: int) -> bool:
+	return _get_cell_type(gx, gy) == "platform"
+
+func _is_solid_surface(gx: int, gy: int) -> bool:
+	var t := _get_cell_type(gx, gy)
+	return t == "platform" or t == "trap_floor"
+
+func _get_player_support_cell() -> Vector2i:
+	return Vector2i(int(floor(player_spawn.x / float(GRID_SIZE))), int(round(player_spawn.y / float(GRID_SIZE))))
+
+func _get_door_support_cell() -> Vector2i:
+	return Vector2i(int(floor(exit_door_pos.x / float(GRID_SIZE))), int(round(exit_door_pos.y / float(GRID_SIZE))))
+
+func _is_protected_support_platform(cell: Vector2i) -> bool:
+	if not _is_solid_platform(cell.x, cell.y):
+		return false
+	return cell == _get_player_support_cell() or cell == _get_door_support_cell()
+
+func _is_player_or_door_occupied_cell(cell: Vector2i) -> bool:
+	var p_sup := _get_player_support_cell()
+	if cell == Vector2i(p_sup.x, p_sup.y - 1):
+		return true
+	var d_sup := _get_door_support_cell()
+	if cell == Vector2i(d_sup.x, d_sup.y - 1) or cell == Vector2i(d_sup.x, d_sup.y - 2):
+		return true
+	return false
+
 func _clamp_cell_for_tool(cell: Vector2i, tool_id: String) -> Vector2i:
 	var cols := _get_cols()
 	var min_r := _get_min_row()
@@ -660,10 +694,80 @@ func _clamp_cell_for_tool(cell: Vector2i, tool_id: String) -> Vector2i:
 			return Vector2i(clampi(cell.x, min_inner_col, max_inner_col), clampi(cell.y, maxi(3, min_r + 1), max_r))
 		"crusher":
 			var max_crusher_x := maxi(min_inner_col, cols - 3)
-			return Vector2i(clampi(cell.x, min_inner_col, max_crusher_x), clampi(cell.y, min_r, maxi(min_r, max_r - 1)))
+			# Crushers always attach directly to the ceiling row
+			return Vector2i(clampi(cell.x, min_inner_col, max_crusher_x), min_r)
 		_:
 			# Indestructible room frame: keep all interior tools strictly inside LeftWall..RightWall
 			return Vector2i(clampi(cell.x, min_inner_col, max_inner_col), clampi(cell.y, min_r, max_r))
+
+func _resolve_cell_for_tool(raw_cell: Vector2i, tool_id: String) -> Vector2i:
+	var c := _clamp_cell_for_tool(raw_cell, tool_id)
+	if tool_id == "pop_up_spikes":
+		var min_r := _get_min_row()
+		# Tapping directly ON a solid floor platform tile snaps pop_up_spikes flush onto its top edge
+		if _is_solid_platform(c.x, c.y) and c.y - 1 >= min_r and not _is_solid_surface(c.x, c.y - 1):
+			return Vector2i(c.x, c.y - 1)
+	return c
+
+func _is_cell_valid_for_tool(cell: Vector2i, tool_id: String) -> bool:
+	var cols := _get_cols()
+	var min_r := _get_min_row()
+	var max_r := _get_max_row()
+	var min_inner_col := 1 if cols >= 3 else 0
+	var max_inner_col := maxi(min_inner_col, cols - 2)
+	if cell.x < min_inner_col or cell.x > max_inner_col or cell.y < min_r or cell.y > max_r:
+		return false
+	match tool_id:
+		"platform":
+			return not _is_player_or_door_occupied_cell(cell)
+		"trap_floor":
+			return not _is_player_or_door_occupied_cell(cell) and not _is_protected_support_platform(cell)
+		"erase":
+			var erase_key := _find_erasable_key_at_cell(cell)
+			if erase_key.is_empty():
+				return true
+			var elem: Dictionary = cell_map.get(erase_key, {})
+			var ex: int = int(elem.get("gx", cell.x))
+			var ey: int = int(elem.get("gy", cell.y))
+			if str(elem.get("type", "")) == "platform" and _is_protected_support_platform(Vector2i(ex, ey)):
+				return false
+			return true
+		"spikes", "pop_up_spikes", "spring", "player":
+			return not _is_solid_surface(cell.x, cell.y) and _is_solid_platform(cell.x, cell.y + 1)
+		"door", "fake_door":
+			return cell.y >= maxi(3, min_r + 1) \
+				and not _is_solid_surface(cell.x, cell.y) \
+				and not _is_solid_surface(cell.x, cell.y - 1) \
+				and _is_solid_platform(cell.x, cell.y + 1)
+		"crusher":
+			var max_crusher_x := maxi(min_inner_col, cols - 3)
+			if cell.y != min_r or cell.x > max_crusher_x:
+				return false
+			for ox in [0, 1]:
+				for oy in [0, 1]:
+					if _is_solid_surface(cell.x + ox, cell.y + oy):
+						return false
+			return true
+		"falling":
+			if _is_solid_surface(cell.x, cell.y):
+				return false
+			return cell.y == min_r or _is_solid_platform(cell.x, cell.y - 1)
+		"saw", "circular_saw":
+			return not _is_solid_surface(cell.x, cell.y)
+		_:
+			return true
+
+func _cleanup_orphaned_traps_for_removed_platform(gx: int, gy: int) -> void:
+	var above_key := "%d_%d" % [gx, gy - 1]
+	if cell_map.has(above_key):
+		var above_type: String = str(cell_map[above_key].get("type", ""))
+		if above_type in ["spikes", "pop_up_spikes", "spring", "fake_door"]:
+			cell_map.erase(above_key)
+	var below_key := "%d_%d" % [gx, gy + 1]
+	if cell_map.has(below_key):
+		var below_type: String = str(cell_map[below_key].get("type", ""))
+		if below_type == "falling":
+			cell_map.erase(below_key)
 
 func _compute_crusher_target_y(gx: int, gy: int) -> float:
 	var start_y: float = float(gy * GRID_SIZE)
@@ -730,7 +834,9 @@ func _on_canvas_gui_input(event: InputEvent) -> void:
 		canvas.queue_redraw()
 
 func _apply_tool_at_pos(pos: Vector2) -> void:
-	var cell := _clamp_cell_for_tool(_snap_to_cell(pos), current_tool)
+	var cell := _resolve_cell_for_tool(_snap_to_cell(pos), current_tool)
+	if not _is_cell_valid_for_tool(cell, current_tool):
+		return
 	if cell == last_placed_cell:
 		return
 	last_placed_cell = cell
@@ -743,7 +849,15 @@ func _apply_tool_at_pos(pos: Vector2) -> void:
 	if current_tool == "erase":
 		var erase_key := _find_erasable_key_at_cell(cell)
 		if not erase_key.is_empty():
+			var erased_elem: Dictionary = cell_map.get(erase_key, {})
+			var erased_type: String = str(erased_elem.get("type", ""))
+			var ex: int = int(erased_elem.get("gx", cell.x))
+			var ey: int = int(erased_elem.get("gy", cell.y))
+			if erased_type == "platform" and _is_protected_support_platform(Vector2i(ex, ey)):
+				return
 			cell_map.erase(erase_key)
+			if erased_type == "platform":
+				_cleanup_orphaned_traps_for_removed_platform(ex, ey)
 			SoundManager.play("click")
 			_rebuild_preview_world()
 			canvas.queue_redraw()
@@ -792,6 +906,13 @@ func _apply_tool_at_pos(pos: Vector2) -> void:
 		"fake_door":
 			pass
 			
+	if current_tool == "trap_floor" and _is_solid_platform(cell.x, cell.y):
+		_cleanup_orphaned_traps_for_removed_platform(cell.x, cell.y)
+	if current_tool == "platform" or current_tool == "trap_floor":
+		var overlap_key := _find_erasable_key_at_cell(cell)
+		if not overlap_key.is_empty() and overlap_key != key:
+			cell_map.erase(overlap_key)
+
 	cell_map[key] = elem
 	SoundManager.play("click")
 	_rebuild_preview_world()
@@ -827,14 +948,21 @@ func _on_canvas_draw() -> void:
 	for key in cell_map:
 		_draw_editor_overlay_for_element(cell_map[key])
 
-	# 3. Crisp hover placement cursor box
+	# 3. Crisp hover placement cursor box (red when cell violates game-physics placement rules)
 	if hover_cell.x >= 0 and hover_cell.y >= min_r:
-		var hc := _clamp_cell_for_tool(hover_cell, current_tool)
+		var hc := _resolve_cell_for_tool(hover_cell, current_tool)
+		var is_valid := _is_cell_valid_for_tool(hc, current_tool)
 		var hx: float = float(hc.x * GRID_SIZE)
 		var hy: float = float(hc.y * GRID_SIZE)
-		var accent := Color("#f87171") if current_tool == "erase" else _get_biome_accent_color(current_chapter)
-		var border_col := Color(accent.r, accent.g, accent.b, 0.90)
-		var fill_col := Color(accent.r, accent.g, accent.b, 0.14)
+		var border_col: Color
+		var fill_col: Color
+		if not is_valid:
+			border_col = Color(0.95, 0.25, 0.28, 0.90)
+			fill_col = Color(0.95, 0.25, 0.28, 0.18)
+		else:
+			var accent := Color("#f87171") if current_tool == "erase" else _get_biome_accent_color(current_chapter)
+			border_col = Color(accent.r, accent.g, accent.b, 0.90)
+			fill_col = Color(accent.r, accent.g, accent.b, 0.14)
 		var cursor_rect := Rect2(hx, hy, float(GRID_SIZE), float(GRID_SIZE))
 		if current_tool == "crusher":
 			cursor_rect = Rect2(hx, hy, 64.0, 64.0)
@@ -1075,8 +1203,14 @@ func _build_world_into(target_world: Node2D, is_preview: bool) -> void:
 		match t:
 			"trap_floor":
 				node = SCENE_TRAP_FLOOR.instantiate()
-				node.set("auto_extend_to_bottom", false)
-				node.set("platform_size", Vector2(GRID_SIZE, GRID_SIZE))
+				var needs_bottom_skirt: bool = gy >= floor_r and gy <= max_r and not cell_map.has("%d_%d" % [gx, gy + 1])
+				if needs_bottom_skirt:
+					var tf_h: float = maxf(float(GRID_SIZE), ch - y + 32.0)
+					node.set("auto_extend_to_bottom", true)
+					node.set("platform_size", Vector2(GRID_SIZE, tf_h))
+				else:
+					node.set("auto_extend_to_bottom", false)
+					node.set("platform_size", Vector2(GRID_SIZE, GRID_SIZE))
 				node.position = Vector2(x, y)
 			"spikes":
 				node = SCENE_SPIKES.instantiate()
@@ -1135,7 +1269,7 @@ func _build_world_into(target_world: Node2D, is_preview: bool) -> void:
 	
 	var cols := _get_cols()
 	var right_wall_x: float = float(maxi(1, cols - 1) * GRID_SIZE)
-	var right_wall_w: float = maxf(float(GRID_SIZE), cw - right_wall_x)
+	var right_wall_w: float = maxf(float(GRID_SIZE), ceilf(cw) - right_wall_x) + 32.0
 	var right_w = SCENE_PLATFORM.instantiate()
 	right_w.name = "RightWall"
 	right_w.position = Vector2(right_wall_x, 0)
@@ -1146,7 +1280,7 @@ func _build_world_into(target_world: Node2D, is_preview: bool) -> void:
 	var ceiling = SCENE_PLATFORM.instantiate()
 	ceiling.name = "Ceiling"
 	ceiling.position = Vector2(0, 0)
-	ceiling.set("platform_size", Vector2(cw, 60))
+	ceiling.set("platform_size", Vector2(ceilf(cw) + 32.0, 60))
 	target_world.add_child(ceiling)
 	
 	# 5. O'yinchi

@@ -89,22 +89,25 @@ func _start_android_native_google_modal() -> void:
 	print("GoogleAuthService: Android native Google modal oynasi ochilmoqda...")
 	picker.call("signInWithGoogle", GOOGLE_WEB_CLIENT_ID)
 
-func _on_android_google_success(acc_email: String, acc_name: String, _id_token: String) -> void:
-	var clean_email := acc_email.strip_edges().to_lower()
+func _begin_profile_google_sync(raw_email: String, raw_name: String) -> void:
+	var clean_email := raw_email.strip_edges().to_lower()
 	if clean_email.is_empty() or not clean_email.contains("@"):
 		auth_failed.emit("Google hisobidan haqiqiy email olinmadi")
 		return
-	var clean_name := acc_name.strip_edges()
+	var clean_name := raw_name.strip_edges()
 	if clean_name.is_empty():
 		clean_name = ProfileManager.get_name_from_email(clean_email)
 
-	print("GoogleAuthService: Native Google modal muvaffaqiyatli: ", clean_email, " (", clean_name, ")")
 	_pending_google_user = {"email": clean_email, "name": clean_name}
 
 	if not ProfileManager.google_login_finished.is_connected(_on_profile_google_sync_done):
 		ProfileManager.google_login_finished.connect(_on_profile_google_sync_done, CONNECT_ONE_SHOT)
 
 	ProfileManager.login_with_google(clean_email, clean_name)
+
+func _on_android_google_success(acc_email: String, acc_name: String, _id_token: String) -> void:
+	print("GoogleAuthService: Native Google modal muvaffaqiyatli: ", acc_email.strip_edges().to_lower(), " (", acc_name.strip_edges(), ")")
+	_begin_profile_google_sync(acc_email, acc_name)
 
 func _on_profile_google_sync_done(success: bool, err_msg: String) -> void:
 	var user_data := _pending_google_user.duplicate()
@@ -259,8 +262,8 @@ func _parse_auth_query(query_str: String) -> void:
 		return
 
 	_stop_loopback_server()
-	ProfileManager.login_with_google(user_email, user_name)
-	auth_succeeded.emit({"email": user_email, "name": user_name})
+	_bring_game_window_to_front()
+	_begin_profile_google_sync(user_email, user_name)
 
 func _fetch_supabase_user(access_token: String) -> void:
 	if not http_user:
@@ -289,9 +292,8 @@ func _on_user_info_completed(result: int, response_code: int, _headers: PackedSt
 				u_name = str(meta.get("full_name", meta.get("name", ""))).strip_edges()
 			if u_name.is_empty():
 				u_name = ProfileManager.get_name_from_email(u_email)
-			ProfileManager.login_with_google(u_email, u_name)
 			_bring_game_window_to_front()
-			auth_succeeded.emit({"email": u_email, "name": u_name})
+			_begin_profile_google_sync(u_email, u_name)
 			return
 
 	_bring_game_window_to_front()

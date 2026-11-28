@@ -18,7 +18,36 @@ func _expect(cond: bool, msg: String) -> void:
 	else:
 		print("[PASS] " + msg)
 
+const _USER_BACKUP_FILES := [
+	"user://player_profile.json",
+	"user://google_accounts.json",
+	"user://save_data.json",
+	"user://save_data.json.bak",
+	"user://device_id.txt"
+]
+
+func _backup_user_files() -> Dictionary:
+	var backup := {}
+	for p in _USER_BACKUP_FILES:
+		if FileAccess.file_exists(p):
+			var f := FileAccess.open(p, FileAccess.READ)
+			if f:
+				backup[p] = f.get_buffer(f.get_length())
+				f.close()
+	return backup
+
+func _restore_user_files(backup: Dictionary) -> void:
+	for p in _USER_BACKUP_FILES:
+		if backup.has(p):
+			var f := FileAccess.open(p, FileAccess.WRITE)
+			if f:
+				f.store_buffer(backup[p])
+				f.close()
+		elif FileAccess.file_exists(p):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
+
 func _run_all() -> void:
+	var user_backup := _backup_user_files()
 	print("=== Starting Wrong Way v1.3.0 Core Updates Verification ===")
 
 	await _test_full_bleed_backgrounds_and_version()
@@ -26,6 +55,9 @@ func _run_all() -> void:
 	await _test_level_select_and_win_overlay_offline_guard()
 	await _test_leaderboard_google_only_stars_and_localization()
 	await _test_profile_manager_cloud_overwrite_protection()
+	await _test_desktop_google_oauth_sync_and_fallback()
+
+	_restore_user_files(user_backup)
 
 	print("\n=== v1.3.0 SUMMARY: %d checks, %d failures ===" % [_checks, _failures.size()])
 	if _failures.is_empty():
@@ -145,8 +177,14 @@ func _test_level_select_and_win_overlay_offline_guard() -> void:
 	root.add_child(wo)
 	await process_frame
 
+	var loc := root.get_node_or_null("/root/LocaleManager")
 	wo._on_level_completed(1, 25000.0, 5, 1)
 	_expect(wo._next_requires_ad_unlock == true, "WinOverlay marks next level as requiring ad unlock after 1-star win")
+	_expect(
+		wo.subtitle != null and wo.subtitle.text == loc.t("win_1_star")
+		and wo.next_btn != null and wo.next_btn.visible and wo.next_btn.text.contains(loc.t("btn_unlock_next_ad")),
+		"WinOverlay on 1-star win displays 2-star requirement subtitle and ad-unlock Next button"
+	)
 	wo._on_next_pressed()
 	await process_frame
 	_expect(not sm.is_level_unlocked(2), "WinOverlay offline Next ad-unlock NEVER unlocks Level 2")
@@ -175,11 +213,12 @@ func _test_leaderboard_google_only_stars_and_localization() -> void:
 	root.add_child(lm)
 	await process_frame
 
-	# 1. Query URL strictly filters auth_provider=eq.google
+	# 1. Query URL strictly filters auth_provider=eq.google and selects email for deduplication
 	var q_url: String = lm._get_leaderboard_query_url()
-	_expect(q_url.contains("auth_provider=eq.google") and q_url.contains("auth_provider"), "Leaderboard query URL filters strictly for auth_provider=eq.google")
+	_expect(q_url.contains("auth_provider=eq.google") and q_url.contains("email"), "Leaderboard query URL filters strictly for auth_provider=eq.google and selects email")
+	_expect(pm.profile_loaded.is_connected(lm._on_profile_updated), "LeaderboardModal connects ProfileManager.profile_loaded for live cloud sync refresh")
 
-	# 2. Client defensively filters out Guest rows & computes stars robustly from col/sd/sum(level_stars)
+	# 2. Client defensively filters out Guest rows, deduplicates own email, & computes stars robustly
 	lm.visible = true
 	var payload := JSON.stringify([
 		{
@@ -192,8 +231,19 @@ func _test_leaderboard_google_only_stars_and_localization() -> void:
 			"save_data": {}
 		},
 		{
+			"id": "other-self-id",
+			"player_tag": "WW-DIFF",
+			"email": "V130TEST@GMAIL.COM",
+			"username": "DuplicateSelfByEmail",
+			"avatar_url": "av_1",
+			"auth_provider": "google",
+			"total_stars": 72,
+			"save_data": {}
+		},
+		{
 			"id": "google-1",
 			"player_tag": "WW-1111",
+			"email": "realpro@gmail.com",
 			"username": "RealGooglePro",
 			"avatar_url": "av_2",
 			"auth_provider": "google",
@@ -204,11 +254,51 @@ func _test_leaderboard_google_only_stars_and_localization() -> void:
 				"level_best_times": {"1": 5000, "2": 4000, "3": 6000},
 				"level_best_deaths": {"1": 0, "2": 1, "3": 2}
 			}
+		},
+		{
+			"id": "google-legacy-0s",
+			"player_tag": "WW-2222",
+			"email": "legacy@gmail.com",
+			"username": "LegacyZeroSec",
+			"avatar_url": "av_3",
+			"auth_provider": "google",
+			"total_stars": 8,
+			"save_data": {}
 		}
 	])
 	lm._on_http_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), payload.to_utf8_buffer())
-	_expect(lm.remote_players.size() == 1, "Leaderboard filters out guest accounts client-side (kept=%d)" % lm.remote_players.size())
-	_expect(lm.remote_players.size() == 1 and int(lm.remote_players[0]["stars"]) == 8, "Leaderboard computes stars as max(col, sd.total_stars, sum(level_stars)) == 8")
+	_expect(lm.remote_players.size() == 2, "Leaderboard filters out guest accounts & deduplicates own email (kept=%d)" % lm.remote_players.size())
+	_expect(lm.remote_players.size() == 2 and int(lm.remote_players[0]["stars"]) == 8, "Leaderboard computes stars as max(col, sd.total_stars, sum(level_stars)) == 8")
+
+	# 2b. Legacy corrupted 0s row (stars>0, time_sec==0) ranks BEHIND real timed player & hides "0s • 0 o'lim"
+	var real_player := {"stars": 13, "time_sec": 420, "deaths": 5}
+	var legacy_player := {"stars": 13, "time_sec": 0, "deaths": 0}
+	_expect(lm._sort_players(real_player, legacy_player) and not lm._sort_players(legacy_player, real_player), "Leaderboard sorts real timed player ahead of corrupted 0s row with equal stars")
+	var legacy_fmt_ok := true
+	var expected_star_words := {"uz": "13 yulduz", "en": "13 stars", "ru": "13 звёзд", "tr": "13 yıldız"}
+	for lang in expected_star_words.keys():
+		loc.set_language(lang)
+		var fmt: String = lm._format_stats_text(13, 0, 0)
+		if fmt != expected_star_words[lang] or fmt.contains("0s"):
+			legacy_fmt_ok = false
+			print("  [DEBUG] Legacy 0s format mismatch in %s: '%s'" % [lang, fmt])
+	_expect(legacy_fmt_ok, "Leaderboard displays stars-only (never '0s • 0 o'lim') for stars>0 & time_sec<=0 across all 4 languages")
+
+	# 2c. Late profile_loaded sync deduplicates cached remote_players self row in _refresh_list()
+	lm.remote_players.append({
+		"id": "late-sync-self-id",
+		"player_tag": "WW-6336",
+		"email": "V130TEST@GMAIL.COM",
+		"name": "LateSelfDup",
+		"avatar": "avatar_player",
+		"stars": 72,
+		"time_sec": 300,
+		"deaths": 4,
+		"is_me": false
+	})
+	lm._refresh_list()
+	# Should render 2 real remote players + 1 self = 3 rows (NOT 4 with duplicate LateSelfDup)
+	_expect(lm.list_box.get_child_count() == 3, "Leaderboard _refresh_list() deduplicates cached self row after late profile sync (rows=%d)" % lm.list_box.get_child_count())
 
 	# 3. Localized stats row in all 4 languages (uz, ru, en, tr)
 	var expected_tokens := {
@@ -261,3 +351,58 @@ func _test_profile_manager_cloud_overwrite_protection() -> void:
 	pm.sync_save_to_cloud()
 	var status_after: int = pm.http_cloud.get_http_client_status()
 	_expect(status_after == HTTPClient.STATUS_DISCONNECTED, "ProfileManager.sync_save_to_cloud() blocks empty 0-star local save from overwriting 15-star cloud profile")
+
+func _test_desktop_google_oauth_sync_and_fallback() -> void:
+	var pm := root.get_node_or_null("/root/ProfileManager")
+	var gas := root.get_node_or_null("/root/GoogleAuthService")
+	var sm := root.get_node_or_null("/root/SaveManager")
+	_expect(pm != null and gas != null, "ProfileManager and GoogleAuthService autoloads present")
+
+	# 1. Desktop OAuth _on_user_info_completed MUST wait for ProfileManager.google_login_finished (NOT emit auth_succeeded immediately)
+	var auth_state := {"emitted": false, "email": ""}
+	var on_ok := func(d: Dictionary):
+		auth_state["emitted"] = true
+		auth_state["email"] = str(d.get("email", ""))
+	gas.auth_succeeded.connect(on_ok)
+
+	sm.reset_progress()
+	var user_json := JSON.stringify({
+		"email": "desktopsync@gmail.com",
+		"user_metadata": {"full_name": "Asror Desktop"}
+	})
+	gas._on_user_info_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), user_json.to_utf8_buffer())
+	_expect(not auth_state["emitted"], "Desktop Google OAuth does NOT emit auth_succeeded before ProfileManager cloud sync finishes")
+	_expect(pm.google_login_finished.is_connected(gas._on_profile_google_sync_done), "Desktop Google OAuth connects to ProfileManager.google_login_finished")
+
+	# Cancel any live HTTP started by login_with_google and simulate RPC failure -> email fallback GET returning cloud profile
+	if pm.http_google and pm.http_google.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		pm.http_google.cancel_request()
+	pm._on_google_completed(HTTPRequest.RESULT_CANT_CONNECT, 0, PackedStringArray(), PackedByteArray())
+	if pm.http_google_fallback and pm.http_google_fallback.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		pm.http_google_fallback.cancel_request()
+
+	var fallback_rows := JSON.stringify([
+		{
+			"id": "cloud-asror-uuid",
+			"player_tag": "WW-6336",
+			"email": "desktopsync@gmail.com",
+			"username": "Asror",
+			"avatar_url": "av_3",
+			"auth_provider": "google",
+			"total_stars": 6,
+			"save_data": {
+				"total_stars": 6,
+				"level_stars": {"1": 3, "2": 3},
+				"level_best_times": {"1": 5000, "2": 6000},
+				"level_best_deaths": {"1": 0, "2": 1}
+			}
+		}
+	])
+	pm._on_google_fallback_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), fallback_rows.to_utf8_buffer())
+	_expect(auth_state["emitted"] and auth_state["email"] == "desktopsync@gmail.com", "Desktop Google OAuth emits auth_succeeded AFTER ProfileManager cloud sync completes")
+	_expect(pm.player_tag == "WW-6336" and pm.player_id == "cloud-asror-uuid" and sm.get_total_stars() == 6, "ProfileManager email fallback GET restores cloud player_tag (WW-6336), id, and merges save_data stars (got %d)" % sm.get_total_stars())
+
+	if gas.auth_succeeded.is_connected(on_ok):
+		gas.auth_succeeded.disconnect(on_ok)
+	if pm.http_cloud and pm.http_cloud.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		pm.http_cloud.cancel_request()

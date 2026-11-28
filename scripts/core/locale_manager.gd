@@ -52,6 +52,7 @@ const STRINGS = {
 		"leaderboard_google_connecting": "Google hisobiga ulanmoqda...",
 		"leaderboard_friends_empty": "Hozircha do'stlar yo'q. Do'stlaringiz reytingini ko'rish uchun ular bilan o'ynang yoki qo'shing.",
 		"leaderboard_stats_fmt": "%d yulduz   •   %ds   •   %d o'lim",
+		"leaderboard_stars_only_fmt": "%d yulduz",
 		
 		# Settings Modal
 		"settings_title": "SOZLAMALAR",
@@ -239,6 +240,7 @@ const STRINGS = {
 		"leaderboard_google_connecting": "Подключение к Google...",
 		"leaderboard_friends_empty": "Пока нет друзей в рейтинге. Сыграйте с друзьями, чтобы увидеть их здесь.",
 		"leaderboard_stats_fmt": "%d звёзд   •   %ds   •   %d смертей",
+		"leaderboard_stars_only_fmt": "%d звёзд",
 		
 		# Settings Modal
 		"settings_title": "НАСТРОЙКИ",
@@ -426,6 +428,7 @@ const STRINGS = {
 		"leaderboard_google_connecting": "Connecting to Google...",
 		"leaderboard_friends_empty": "No friends in the rankings yet. Play with friends to see them here.",
 		"leaderboard_stats_fmt": "%d stars   •   %ds   •   %d deaths",
+		"leaderboard_stars_only_fmt": "%d stars",
 		
 		# Settings Modal
 		"settings_title": "SETTINGS",
@@ -613,6 +616,7 @@ const STRINGS = {
 		"leaderboard_google_connecting": "Google'a bağlanılıyor...",
 		"leaderboard_friends_empty": "Henüz sıralamada arkadaşınız yok. Arkadaşlarınızla oynayarak onları burada görün.",
 		"leaderboard_stats_fmt": "%d yıldız   •   %ds   •   %d ölüm",
+		"leaderboard_stars_only_fmt": "%d yıldız",
 		
 		# Settings Modal
 		"settings_title": "AYARLAR",
