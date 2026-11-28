@@ -499,7 +499,7 @@ func _sort_players(a: Dictionary, b: Dictionary) -> bool:
 	return a_deaths < b_deaths
 
 func _get_leaderboard_query_url() -> String:
-	return Env.get_supabase_url() + "/rest/v1/profiles?select=id,player_tag,email,username,avatar_url,auth_provider,total_stars,highest_level,save_data&auth_provider=eq.google&order=total_stars.desc,highest_level.desc&limit=50"
+	return Env.get_supabase_url() + "/rest/v1/profiles?select=id,player_tag,username,avatar_url,auth_provider,total_stars,highest_level,save_data&auth_provider=eq.google&order=total_stars.desc,highest_level.desc&limit=50"
 
 func _fetch_supabase_leaderboard() -> void:
 	if not _is_google_signed_in():

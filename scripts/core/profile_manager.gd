@@ -301,7 +301,7 @@ func login_with_google(google_email: String, display_name: String = "") -> void:
 	var err := http_google.request(url, headers, HTTPClient.METHOD_POST, payload)
 	if err != OK:
 		_pending_google_rpc_error = "Google kirish so'rovini yuborib bo'lmadi"
-		_fetch_google_profile_by_email(clean_email)
+		google_login_finished.emit(false, _pending_google_rpc_error)
 
 func _has_non_empty_save_data(row: Dictionary) -> bool:
 	if not row.has("save_data"):
@@ -311,6 +311,9 @@ func _has_non_empty_save_data(row: Dictionary) -> bool:
 
 func _finish_google_profile_apply(row: Dictionary) -> void:
 	has_chosen_auth = true
+	if not email.is_empty() and (not row.has("email") or str(row.get("email", "")).is_empty()):
+		row = row.duplicate(true)
+		row["email"] = email
 	_apply_profile_dict(row)
 	_save_local_cache(get_profile_dict())
 	is_ready_online = true
@@ -319,11 +322,11 @@ func _finish_google_profile_apply(row: Dictionary) -> void:
 	profile_updated.emit(get_profile_dict())
 	google_login_finished.emit(true, "")
 
-func _get_google_fallback_query_url(clean_email: String) -> String:
-	return Env.get_supabase_url() + "/rest/v1/profiles?email=eq." + clean_email.uri_encode() + "&select=*"
+func _get_google_fallback_query_url(p_id: String) -> String:
+	return Env.get_supabase_url() + "/rest/v1/profiles?id=eq." + p_id.uri_encode() + "&select=id,player_tag,username,avatar_url,auth_provider,total_stars,highest_level,save_data"
 
-func _fetch_google_profile_by_email(clean_email: String) -> void:
-	if not http_google_fallback or clean_email.is_empty():
+func _fetch_google_profile_by_id(p_id: String) -> void:
+	if not http_google_fallback or p_id.is_empty():
 		if not _pending_google_rpc_profile.is_empty():
 			var rpc_row := _pending_google_rpc_profile.duplicate(true)
 			_pending_google_rpc_profile.clear()
@@ -333,7 +336,7 @@ func _fetch_google_profile_by_email(clean_email: String) -> void:
 		return
 	if http_google_fallback.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		http_google_fallback.cancel_request()
-	var url := _get_google_fallback_query_url(clean_email)
+	var url := _get_google_fallback_query_url(p_id)
 	var anon_key: String = Env.get_supabase_anon_key()
 	var headers := [
 		"apikey: " + anon_key,
@@ -358,19 +361,16 @@ func _on_google_completed(_result: int, response_code: int, _headers: PackedStri
 				_pending_google_rpc_profile.clear()
 				_finish_google_profile_apply(parsed)
 				return
-			# RPC returned a row missing save_data -> fallback GET by email to ensure full cloud profile is merged
+			# RPC returned a row missing save_data -> safe public-column GET by id (never queries private email column)
 			_pending_google_rpc_profile = parsed
 			_pending_google_rpc_error = ""
-			_fetch_google_profile_by_email(email)
+			_fetch_google_profile_by_id(str(parsed.get("id", "")))
 			return
 			
-	print("ProfileManager: Google RPC xatolik, email orqali fallback so'rov yuborilmoqda: ", txt)
+	print("ProfileManager: Google RPC xatolik: ", txt)
 	_pending_google_rpc_profile.clear()
 	_pending_google_rpc_error = "Serverga ulanishda xatolik (HTTP %d)" % response_code
-	if not email.is_empty():
-		_fetch_google_profile_by_email(email)
-	else:
-		google_login_finished.emit(false, _pending_google_rpc_error)
+	google_login_finished.emit(false, _pending_google_rpc_error)
 
 func _on_google_fallback_completed(_result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if response_code == 200:

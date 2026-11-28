@@ -213,9 +213,9 @@ func _test_leaderboard_google_only_stars_and_localization() -> void:
 	root.add_child(lm)
 	await process_frame
 
-	# 1. Query URL strictly filters auth_provider=eq.google and selects email for deduplication
+	# 1. Query URL strictly filters auth_provider=eq.google and NEVER requests private email/device_id columns
 	var q_url: String = lm._get_leaderboard_query_url()
-	_expect(q_url.contains("auth_provider=eq.google") and q_url.contains("email"), "Leaderboard query URL filters strictly for auth_provider=eq.google and selects email")
+	_expect(q_url.contains("auth_provider=eq.google") and not q_url.contains("email") and not q_url.contains("device_id"), "Leaderboard query URL filters auth_provider=eq.google and NEVER queries private email/device_id")
 	_expect(pm.profile_loaded.is_connected(lm._on_profile_updated), "LeaderboardModal connects ProfileManager.profile_loaded for live cloud sync refresh")
 
 	# 2. Client defensively filters out Guest rows, deduplicates own email, & computes stars robustly
@@ -374,10 +374,18 @@ func _test_desktop_google_oauth_sync_and_fallback() -> void:
 	_expect(not auth_state["emitted"], "Desktop Google OAuth does NOT emit auth_succeeded before ProfileManager cloud sync finishes")
 	_expect(pm.google_login_finished.is_connected(gas._on_profile_google_sync_done), "Desktop Google OAuth connects to ProfileManager.google_login_finished")
 
-	# Cancel any live HTTP started by login_with_google and simulate RPC failure -> email fallback GET returning cloud profile
+	# Cancel any live HTTP started by login_with_google and simulate RPC returning row without save_data -> public-column id fallback GET
 	if pm.http_google and pm.http_google.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		pm.http_google.cancel_request()
-	pm._on_google_completed(HTTPRequest.RESULT_CANT_CONNECT, 0, PackedStringArray(), PackedByteArray())
+	var fb_url: String = pm._get_google_fallback_query_url("cloud-asror-uuid")
+	_expect(not fb_url.contains("email") and not fb_url.contains("select=*"), "ProfileManager fallback query NEVER requests private email or select=*")
+	var partial_rpc := JSON.stringify({
+		"id": "cloud-asror-uuid",
+		"player_tag": "WW-6336",
+		"username": "Asror",
+		"auth_provider": "google"
+	})
+	pm._on_google_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), partial_rpc.to_utf8_buffer())
 	if pm.http_google_fallback and pm.http_google_fallback.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		pm.http_google_fallback.cancel_request()
 
@@ -385,7 +393,6 @@ func _test_desktop_google_oauth_sync_and_fallback() -> void:
 		{
 			"id": "cloud-asror-uuid",
 			"player_tag": "WW-6336",
-			"email": "desktopsync@gmail.com",
 			"username": "Asror",
 			"avatar_url": "av_3",
 			"auth_provider": "google",
@@ -400,7 +407,7 @@ func _test_desktop_google_oauth_sync_and_fallback() -> void:
 	])
 	pm._on_google_fallback_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), fallback_rows.to_utf8_buffer())
 	_expect(auth_state["emitted"] and auth_state["email"] == "desktopsync@gmail.com", "Desktop Google OAuth emits auth_succeeded AFTER ProfileManager cloud sync completes")
-	_expect(pm.player_tag == "WW-6336" and pm.player_id == "cloud-asror-uuid" and sm.get_total_stars() == 6, "ProfileManager email fallback GET restores cloud player_tag (WW-6336), id, and merges save_data stars (got %d)" % sm.get_total_stars())
+	_expect(pm.player_tag == "WW-6336" and pm.player_id == "cloud-asror-uuid" and sm.get_total_stars() == 6 and pm.email == "desktopsync@gmail.com", "ProfileManager id fallback GET restores cloud player_tag (WW-6336), id, email, and merges save_data stars (got %d)" % sm.get_total_stars())
 
 	if gas.auth_succeeded.is_connected(on_ok):
 		gas.auth_succeeded.disconnect(on_ok)

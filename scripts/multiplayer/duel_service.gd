@@ -174,7 +174,7 @@ func _fetch_sender_and_emit(duel_data: Dictionary) -> void:
 				ProfileManager.add_recent_friend(sender_tag, sender_name)
 		invitation_received.emit(duel_data, sender_tag, sender_name)
 	)
-	var url := SUPABASE_URL + "/rest/v1/profiles?id=eq." + sender_id
+	var url := SUPABASE_URL + "/rest/v1/profiles?id=eq." + sender_id + "&select=id,player_tag,username,avatar_url"
 	http.request(url, _get_headers(), HTTPClient.METHOD_GET)
 
 func respond_invitation(duel_id: String, accept: bool, on_result: Callable = Callable()) -> void:
