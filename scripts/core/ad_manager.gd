@@ -56,7 +56,11 @@ func _ready() -> void:
 		_init_yandex_plugin()
 
 func is_ads_enabled() -> bool:
-	return ADS_ENABLED
+	if not ADS_ENABLED:
+		return false
+	# Yandex Mobile Ads SDK is active on Android (and in Godot Editor for testing).
+	# Exported Desktop PC builds (Windows / macOS / Linux) run 100% ad-free!
+	return OS.get_name() == "Android" or OS.has_feature("editor")
 
 func _is_android_yandex_supported() -> bool:
 	return OS.get_name() == "Android" and Engine.has_singleton("WrongWayYandexAds")
